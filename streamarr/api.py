@@ -923,6 +923,37 @@ def configure_handler(handler=None):
     return handler
 
 
+def tune_qbittorrent(client=None):
+    """Apply qbittorrent_preferences from the config; return the changes.
+
+    Never stops Streamarr from starting: a qBittorrent that is down or
+    refuses is logged and skipped (the next start tries again).
+    """
+    wanted = config.get("qbittorrent_preferences") or {}
+    if isinstance(wanted, str):  # from STREAMARR_QBITTORRENT_PREFERENCES
+        try:
+            wanted = json.loads(wanted)
+        except ValueError:
+            print("qBittorrent: qbittorrent_preferences is not JSON; "
+                  "left alone.", flush=True)
+            return {}
+    if not isinstance(wanted, dict) or not wanted:
+        return {}
+    try:
+        if client is None:
+            from .downloader import QBittorrentClient
+            client = QBittorrentClient.from_credentials()
+        changes = client.apply_preferences(wanted)
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        print(f"qBittorrent: settings not applied: {exc}", flush=True)
+        return {}
+    if changes:
+        print("qBittorrent: set " + ", ".join(
+            f"{key}={value}" for key, value in sorted(changes.items())),
+            flush=True)
+    return changes
+
+
 def main():
     configure_handler()
     firstrun.SETUP_MODE = not firstrun.is_configured()
@@ -940,6 +971,7 @@ def main():
             print(f"Streamarr cannot start with this config ({exc}); "
                   f"serving only /setup until it is fixed.", flush=True)
             firstrun.SETUP_MODE = True
+    tune_qbittorrent()
     try:
         from .downloader import QBittorrentClient
         from .qos import start_background

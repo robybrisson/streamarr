@@ -172,6 +172,18 @@ headroom rather than copying someone else's value. Consider separate
 seeding time or ratio goals for ordinary library downloads according to
 the user's preferences and tracker rules.
 
+### Connection settings Streamarr sets itself
+
+A race opens many torrents at once, and each one needs its peers
+quickly. qBittorrent's own default opens only 30 new peer connections a
+second, so even a release with a thousand seeders can sit at 2 to 3 MB/s
+for the first minute. Streamarr applies `qbittorrent_preferences` from
+its config every time it starts. The defaults are 100 new connections a
+second, 2000 connections in total and 200 per torrent. It changes only
+the settings that differ and leaves every other setting alone. Set
+`qbittorrent_preferences` to `{}` to manage these by hand. A router that
+struggles with many connections at once is a reason to lower them.
+
 ### Watch live peer health
 
 Indexer and torrent-site seeder counts can be stale. A release that
