@@ -243,16 +243,19 @@ def _strip_site_prefix(release):
     return release
 
 
-def _title_forms(title):
+def _title_forms(title, series=False):
     """The word lists a release may start with for ``title``: as given,
-    without a leading article, and without a trailing year."""
+    and without a trailing year. A series may also drop a leading
+    article ("Office US S01E01"); a movie may not: "Fall" (2022) is not
+    "The Fall" (2006)."""
     want = _words(title)
     forms = [want]
     if len(want) > 1 and _YEAR_WORD_RE.match(want[-1]):
         forms.append(want[:-1])
-    for form in list(forms):
-        if len(form) > 1 and form[0] in ("the", "a", "an"):
-            forms.append(form[1:])
+    if series:
+        for form in list(forms):
+            if len(form) > 1 and form[0] in ("the", "a", "an"):
+                forms.append(form[1:])
     return [f for f in forms if f]
 
 
@@ -273,7 +276,7 @@ def matches_title(name, title, series=False, imdb_id=None, stream_imdb=None):
         return True
     release = _strip_site_prefix((name or "").split("\n")[0])
     words = _words(release)
-    for want in _title_forms(title):
+    for want in _title_forms(title, series):
         if words[:len(want)] != want:
             continue
         rest = words[len(want):]

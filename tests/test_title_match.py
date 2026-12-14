@@ -45,9 +45,13 @@ class TestMovieTitles(unittest.TestCase):
 
     def test_the_movie_itself_matches(self):
         for name in ("The Fall (2006) 1080p BluRay [YTS.MX]",
-                     "The Fall 2006 Remastered 1080p BluRay HEVC x265",
-                     "Fall 2006 1080p BluRay"):
+                     "The Fall 2006 Remastered 1080p BluRay HEVC x265"):
             self.assertTrue(matches_title(name, "The Fall"), name)
+
+    def test_a_movie_keeps_its_article(self):
+        # "Fall" (2022) is another movie, which the race once picked.
+        self.assertFalse(matches_title(
+            "Fall 2022 1080p WEB-DL DDP5 1 H 264-NoRBiT", "The Fall"))
 
     def test_punctuation_and_accents_are_ignored(self):
         self.assertTrue(matches_title("Dune.Part.Two.2024.1080p.WEBRip",
