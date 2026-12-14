@@ -70,6 +70,11 @@ TRACKERS = [
     "udp://tracker.i2p.rocks:6969/announce",
 ]
 
+# How often the Play handoff re-checks qBittorrent and Jellyfin, and
+# how long it waits for Jellyfin to list a new .strm.
+HANDOFF_POLL = 1
+JELLYFIN_WAIT_SECONDS = int(config.get("jellyfin_wait_seconds", 20) or 0)
+
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".webm"}
 
 # Sonarr/Radarr see the media under /data/...; Jellyfin mounts the
@@ -88,6 +93,21 @@ def arr_path_to_jellyfin(arr_path):
 
 class PlayError(Exception):
     """The play flow could not start a stream."""
+
+
+def stream_trackers(stream):
+    """Our public trackers plus the ones the indexer's magnet listed.
+
+    A bare-hash magnet only finds peers through our list and DHT; the
+    release's own trackers are where most of its swarm announces, so
+    adding them connects to seeders sooner.
+    """
+    out = list(TRACKERS)
+    for tracker in (stream or {}).get("trackers") or []:
+        if tracker not in out and tracker.split(":", 1)[0] in (
+                "udp", "http", "https", "ws", "wss"):
+            out.append(tracker)
+    return out[:40]
 
 
 def build_magnet(info_hash, trackers=TRACKERS):
@@ -175,7 +195,8 @@ class Player:
         episode file still has 0 bytes.
         """
         info_hash = stream["infoHash"]
-        magnet = build_magnet(info_hash)
+        trackers = stream_trackers(stream)
+        magnet = build_magnet(info_hash, trackers)
         existing = self.downloader.status(info_hash)
         if existing:
             action = "reused"
@@ -185,7 +206,7 @@ class Player:
             self.downloader.add_magnet(
                 magnet, category=STREAMARR_CATEGORY,
                 savepath=STREAMARR_SAVEPATH, sequential=True,
-                trackers=TRACKERS)
+                trackers=trackers)
             action = "added"
         if not dry_run:
             _notify_torrent(info_hash)
@@ -199,9 +220,11 @@ class Player:
                     "reason": "torrent not in qBittorrent"}
         streamable = self.downloader.is_streamable(info_hash)
         waited = 0
+        # One-second polls: a raced winner usually has its buffer
+        # already, and every second here is a second before Play.
         while not streamable and not dry_run and waited < wait_seconds:
-            time.sleep(5)
-            waited += 5
+            time.sleep(HANDOFF_POLL)
+            waited += HANDOFF_POLL
             streamable = self.downloader.is_streamable(info_hash)
         current = self.downloader.status(info_hash) or current
         result = {
@@ -229,8 +252,8 @@ class Player:
         # lies for season packs (other episodes can be downloading).
         while (video.get("progress", 0) < 0.02 and not dry_run
                and waited < wait_seconds):
-            time.sleep(5)
-            waited += 5
+            time.sleep(HANDOFF_POLL)
+            waited += HANDOFF_POLL
             files = self.downloader.files(info_hash)
             video = pick_video_file(files, episode_tag=episode_tag)
             if video is None:
@@ -266,12 +289,17 @@ class Player:
         result["strm_path"] = path
         library_id = self._streamarr_library_id()
         self.jellyfin.refresh_library(library_id)
+        # Jellyfin scans the small Streamarr library in about 10-15 s.
+        # Poll every second so the item is handed over as soon as it
+        # exists; the TV can play the stream URL without it, so don't
+        # hold Play for long.
         item = None
-        for _ in range(6):
+        deadline = time.monotonic() + JELLYFIN_WAIT_SECONDS
+        while True:
             item = self.jellyfin.find_item_by_path(path, library_id)
-            if item:
+            if item or time.monotonic() >= deadline:
                 break
-            time.sleep(5)
+            time.sleep(HANDOFF_POLL)
         if item:
             result["jellyfin_item_id"] = item.get("Id")
             result["playback"] = self.jellyfin.playback_info(item["Id"])
@@ -292,10 +320,12 @@ class Player:
         Progress goes to hooks.on_race (the async job) when set.
         """
         def add(stream):
+            trackers = stream_trackers(stream)
             self.downloader.add_magnet(
-                build_magnet(stream["infoHash"]), category=STREAMARR_CATEGORY,
+                build_magnet(stream["infoHash"], trackers),
+                category=STREAMARR_CATEGORY,
                 savepath=STREAMARR_SAVEPATH, sequential=True,
-                trackers=TRACKERS)
+                trackers=trackers)
 
         line_mbps = float(config.get("line_mbps", 100) or 100)
         headroom = float(config.get("line_headroom_percent", 20) or 0)
@@ -466,10 +496,11 @@ class Player:
                     "info_hash": info_hash, "seeders": stream["seeders"],
                     "resolution": stream["resolution"],
                     "streams_found": len(streams)}
+        trackers = stream_trackers(stream)
         self.downloader.add_magnet(
-            build_magnet(info_hash), category=STREAMARR_CATEGORY,
+            build_magnet(info_hash, trackers), category=STREAMARR_CATEGORY,
             savepath=STREAMARR_SAVEPATH, sequential=True,
-            trackers=TRACKERS)
+            trackers=trackers)
         return {"action": "added", "stream": stream["name"],
                 "info_hash": info_hash, "seeders": stream["seeders"],
                 "resolution": stream["resolution"],

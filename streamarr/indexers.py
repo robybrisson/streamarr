@@ -73,8 +73,27 @@ def _int(value):
         return None
 
 
-def _result(name, info_hash, seeders, size_bytes, provider):
-    return {
+def trackers_from_magnet(magnet):
+    """The tracker URLs (``tr=``) in a magnet link, in order."""
+    if not (magnet or "").startswith("magnet:"):
+        return []
+    query = urllib.parse.urlparse(magnet).query
+    return [t for t in urllib.parse.parse_qs(query).get("tr", []) if t]
+
+
+def _imdb(value):
+    """An IMDb id as "tt0123456", or None for empty/zero/unparsable."""
+    text = str(value or "").strip().lower()
+    if text.startswith("tt"):
+        text = text[2:]
+    if not text.isdigit() or int(text) == 0:
+        return None
+    return f"tt{int(text):07d}"
+
+
+def _result(name, info_hash, seeders, size_bytes, provider, imdb_id=None,
+            trackers=None):
+    result = {
         "name": name,
         "title": name,
         "info_hash": info_hash.lower(),
@@ -82,6 +101,11 @@ def _result(name, info_hash, seeders, size_bytes, provider):
         "size_bytes": size_bytes or None,
         "provider": provider,
     }
+    if imdb_id:
+        result["imdb_id"] = imdb_id
+    if trackers:
+        result["trackers"] = trackers
+    return result
 
 
 def load_prowlarr_key(config_path):
@@ -147,8 +171,11 @@ class ProwlarrSource:
             if not name or not info_hash:
                 continue
             provider = item.get("indexer") or self.name
-            out.append(_result(name, info_hash, _int(item.get("seeders")),
-                               _int(item.get("size")), provider))
+            out.append(_result(
+                name, info_hash, _int(item.get("seeders")),
+                _int(item.get("size")), provider,
+                imdb_id=_imdb(item.get("imdbId")),
+                trackers=trackers_from_magnet(item.get("magnetUrl"))))
         return out
 
 
@@ -188,8 +215,11 @@ class TorznabSource:
             size = _int(attrs.get("size")) or _int(item.findtext("size"))
             if size is None and enclosure is not None:
                 size = _int(enclosure.get("length"))
-            out.append(_result(name, info_hash, _int(attrs.get("seeders")),
-                               size, self.name))
+            out.append(_result(
+                name, info_hash, _int(attrs.get("seeders")), size,
+                self.name,
+                imdb_id=_imdb(attrs.get("imdbid") or attrs.get("imdb")),
+                trackers=trackers_from_magnet(magnet)))
         return out
 
 
