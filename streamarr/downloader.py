@@ -251,6 +251,20 @@ class QBittorrentClient:
             "GET", "/api/v2/torrents/files?hash=" + self._qbit_id(info_hash))
         return json.loads(body.decode())
 
+    def piece_size(self, info_hash):
+        """Piece length in bytes (GET /api/v2/torrents/properties)."""
+        _, body = self._request(
+            "GET",
+            "/api/v2/torrents/properties?hash=" + self._qbit_id(info_hash))
+        return int(json.loads(body.decode()).get("piece_size") or 0)
+
+    def piece_states(self, info_hash):
+        """Per-piece state list: 0 missing, 1 downloading, 2 have."""
+        _, body = self._request(
+            "GET",
+            "/api/v2/torrents/pieceStates?hash=" + self._qbit_id(info_hash))
+        return json.loads(body.decode())
+
     def is_streamable(self, info_hash, min_buffer_mb=MIN_BUFFER_MB):
         """True once enough of the start is downloaded to begin playback.
 
