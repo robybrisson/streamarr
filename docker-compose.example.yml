@@ -1,0 +1,152 @@
+# Streamarr alongside a typical Jellyfin / *arr stack.
+#
+#   1. Copy this file to docker-compose.yml and .env.example to .env;
+#      set PUID/PGID, TZ and DATA (the host folder that holds
+#      torrents/ and media/) in .env.
+#   2. Already run some of these services? Delete their blocks here and
+#      keep yours; Streamarr only needs to reach them by URL and to
+#      share the same /data folder.
+#   3. docker compose up -d, then open http://<server>:8902/setup.
+#
+# Every container mounts the same host folder at /data, so a path means
+# the same thing in qBittorrent, Sonarr, Radarr, Jellyfin and Streamarr:
+#   /data/torrents/            qBittorrent downloads (Streamarr uses
+#                              /data/torrents/streamarr)
+#   /data/media/tv, movies     Sonarr / Radarr libraries
+#   /data/media/streamarr      Streamarr's .strm entries (add it to
+#                              Jellyfin as a library named "Streamarr")
+#   /data/media/youtube        Indiearr's series (a Jellyfin TV library)
+#
+# A VPN for qBittorrent is strongly recommended; see the gluetun block.
+
+services:
+  streamarr:
+    image: ghcr.io/robybrisson/streamarr:latest
+    container_name: streamarr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - ./config/streamarr:/config
+      - ${DATA:-/srv/data}:/data
+      # Optional: let setup read the *arr API keys itself.
+      - ./config/sonarr/config.xml:/arr/sonarr/config.xml:ro
+      - ./config/radarr/config.xml:/arr/radarr/config.xml:ro
+      - ./config/prowlarr/config.xml:/arr/prowlarr/config.xml:ro
+    ports:
+      - 8902:8902   # API, picker and /setup
+      - 8901:8901   # range server: TVs fetch streams from here
+    restart: unless-stopped
+
+  indiearr:
+    image: ghcr.io/robybrisson/indiearr:latest
+    container_name: indiearr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - ./config/indiearr:/config
+      - ${DATA:-/srv/data}:/data
+    ports:
+      - 8904:8904   # API and /setup
+    restart: unless-stopped
+
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - ./config/jellyfin:/config
+      - ${DATA:-/srv/data}:/data
+    ports:
+      - 8096:8096
+    restart: unless-stopped
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - ./config/sonarr:/config
+      - ${DATA:-/srv/data}:/data
+    ports:
+      - 8989:8989
+    restart: unless-stopped
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - ./config/radarr:/config
+      - ${DATA:-/srv/data}:/data
+    ports:
+      - 7878:7878
+    restart: unless-stopped
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+    volumes:
+      - ./config/prowlarr:/config
+    ports:
+      - 9696:9696
+    restart: unless-stopped
+
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+      - WEBUI_PORT=8080
+    volumes:
+      - ./config/qbittorrent:/config
+      - ${DATA:-/srv/data}:/data
+    # Without a VPN (not recommended): publish the ports here.
+    ports:
+      - 8080:8080
+      - 6881:6881
+      - 6881:6881/udp
+    # With the VPN: delete the ports above, uncomment the next line and
+    # the gluetun service, and use http://gluetun:8080 in Streamarr setup.
+    # network_mode: service:gluetun
+    restart: unless-stopped
+
+  # gluetun:
+  #   image: qmcgaw/gluetun:latest
+  #   container_name: gluetun
+  #   cap_add:
+  #     - NET_ADMIN
+  #   devices:
+  #     - /dev/net/tun:/dev/net/tun
+  #   environment:
+  #     # See https://github.com/qdm12/gluetun-wiki for your provider.
+  #     - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER}
+  #     - VPN_TYPE=wireguard
+  #     - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY}
+  #     - SERVER_COUNTRIES=${SERVER_COUNTRIES}
+  #     # Forwarded port from your provider, if it offers one, so peers
+  #     # can connect in: much faster stream starts.
+  #     - FIREWALL_VPN_INPUT_PORTS=${VPN_FORWARDED_PORT:-}
+  #     # Let the rest of the stack reach qBittorrent's Web UI.
+  #     - FIREWALL_OUTBOUND_SUBNETS=172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
+  #   ports:
+  #     - 8080:8080   # qBittorrent Web UI
+  #   restart: unless-stopped

@@ -1,0 +1,10 @@
+.git
+.github
+**/__pycache__
+*.pyc
+config.json
+*.db
+*.log
+qos-state.json
+docs/screenshots
+tests

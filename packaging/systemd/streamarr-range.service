@@ -1,0 +1,26 @@
+[Unit]
+Description=Streamarr range server (serves in-progress downloads to Jellyfin)
+After=network-online.target streamarr-api.service
+Wants=network-online.target
+
+# Install: copy this file to /etc/systemd/system/streamarr-range.service,
+# then edit the paths below to match your checkout (the example uses
+# /opt/streamarr) and the User to the account that runs it:
+#   sudo cp packaging/systemd/streamarr-range.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now streamarr-range
+# With no arguments the server takes its root and port from the config
+# (downloads_root, range_port — see config.example.json), so the unit
+# needs no machine-specific arguments. Restarting this service
+# interrupts playback of anything currently streaming through it.
+
+[Service]
+Type=simple
+User=streamarr
+WorkingDirectory=/opt/streamarr
+ExecStart=/usr/bin/python3 -m streamarr.range_server
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

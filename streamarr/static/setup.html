@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streamarr setup</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 760px;
+         padding: 16px; background: #111; color: #eee; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 0 0 8px; display: flex; gap: 8px;
+       align-items: center; }
+  p.sub, .muted { color: #999; font-size: .9rem; }
+  p.sub { margin: 0 0 16px; }
+  label { display: block; font-size: .85rem; color: #bbb; margin: 8px 0 4px; }
+  input, button, select { font-size: 1rem; padding: 9px; border-radius: 8px;
+         border: 1px solid #444; background: #222; color: #eee; width: 100%; }
+  button { background: #2a6; border-color: #2a6; color: #fff; cursor: pointer;
+           font-weight: 600; width: auto; }
+  button.secondary { background: #333; border-color: #555; }
+  button:disabled { opacity: .5; cursor: default; }
+  .card { background: #1c1c1c; border: 1px solid #333; border-radius: 10px;
+          padding: 14px; margin-bottom: 12px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+  .actions { display: flex; gap: 8px; align-items: center; margin-top: 10px;
+             flex-wrap: wrap; }
+  .result { font-size: .9rem; }
+  .ok { color: #5d9; } .warn { color: #fc6; } .err { color: #f77; }
+  .pill { font-size: .75rem; padding: 2px 8px; border-radius: 20px;
+          background: #333; color: #ccc; font-weight: normal; }
+  .pill.ok { background: #14261c; color: #5d9; }
+  details summary { cursor: pointer; color: #7cf; font-size: .9rem;
+                    margin-top: 8px; }
+  code { background: #222; padding: 1px 5px; border-radius: 4px; }
+  a { color: #7cf; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<h1>Streamarr setup</h1>
+<p class="sub">Connect Streamarr to Jellyfin, your indexers, Sonarr, Radarr
+and qBittorrent. Test each one, then save.</p>
+
+<div id="signin" class="card hidden">
+  <h2>Sign in</h2>
+  <p class="muted">Streamarr is already set up. Sign in with a Jellyfin
+  administrator account to change it.</p>
+  <div class="grid">
+    <div><label>Jellyfin username</label><input id="si_user" autocomplete="username"></div>
+    <div><label>Password</label><input id="si_pass" type="password" autocomplete="current-password"></div>
+  </div>
+  <div class="actions"><button id="si_go">Sign in</button>
+    <span id="si_result" class="result"></span></div>
+</div>
+
+<div id="form" class="hidden">
+  <div class="card">
+    <h2>Find my services</h2>
+    <p class="muted">Looks for Jellyfin, Prowlarr, Sonarr, Radarr and
+    qBittorrent at their usual names and ports (for example
+    <code>http://sonarr:8989</code> on the same Docker network). Anything
+    it can't find you can type in.</p>
+    <div class="actions"><button id="discover">Find my services</button>
+      <span id="discover_result" class="result"></span></div>
+  </div>
+
+  <div class="card" data-service="jellyfin">
+    <h2>Jellyfin <span class="pill" data-pill></span></h2>
+    <label>URL</label><input data-key="jellyfin_url" placeholder="http://jellyfin:8096">
+    <label>API key</label><input data-key="jellyfin_api_key" data-secret type="password"
+      placeholder="Dashboard > API Keys > +">
+    <details><summary>No key? Create one with an administrator sign-in</summary>
+      <div class="grid">
+        <div><label>Admin username</label><input data-key="jellyfin_admin_user" data-transient></div>
+        <div><label>Password</label><input data-key="jellyfin_admin_password" data-transient type="password"></div>
+      </div>
+      <p class="muted">Test will create an API key named "Streamarr". Your
+      password is not saved.</p>
+    </details>
+    <div class="actions"><button class="secondary" data-test>Test</button>
+      <span class="result" data-result></span></div>
+  </div>
+
+  <div class="card" data-service="prowlarr">
+    <h2>Prowlarr <span class="pill" data-pill></span></h2>
+    <p class="muted">Streamarr searches the indexers you enabled in Prowlarr.
+    It has no sources of its own.</p>
+    <label>URL</label><input data-key="prowlarr_url" placeholder="http://prowlarr:9696">
+    <label>API key</label><input data-key="prowlarr_api_key" data-secret type="password"
+      placeholder="Settings > General > API Key">
+    <input data-key="prowlarr_config" type="hidden">
+    <p class="muted hidden" data-xml>API key is read from the mounted config.xml.</p>
+    <div class="actions"><button class="secondary" data-test>Test</button>
+      <span class="result" data-result></span></div>
+  </div>
+
+  <div class="card" data-service="sonarr">
+    <h2>Sonarr <span class="pill" data-pill></span></h2>
+    <label>URL</label><input data-key="sonarr_url" placeholder="http://sonarr:8989">
+    <label>API key</label><input data-key="sonarr_api_key" data-secret type="password"
+      placeholder="Settings > General > API Key">
+    <input data-key="sonarr_config" type="hidden">
+    <p class="muted hidden" data-xml>API key is read from the mounted config.xml.</p>
+    <div class="grid">
+      <div><label>Root folder for new shows</label>
+        <select data-key="sonarr_root_folder" data-choices="root_folders"></select></div>
+      <div><label>Quality profile for new shows</label>
+        <select data-key="sonarr_quality_profile_id" data-choices="quality_profiles"></select></div>
+    </div>
+    <div class="actions"><button class="secondary" data-test>Test</button>
+      <span class="result" data-result></span></div>
+  </div>
+
+  <div class="card" data-service="radarr">
+    <h2>Radarr <span class="pill" data-pill></span></h2>
+    <label>URL</label><input data-key="radarr_url" placeholder="http://radarr:7878">
+    <label>API key</label><input data-key="radarr_api_key" data-secret type="password"
+      placeholder="Settings > General > API Key">
+    <input data-key="radarr_config" type="hidden">
+    <p class="muted hidden" data-xml>API key is read from the mounted config.xml.</p>
+    <label>Root folder for new movies</label>
+    <select data-key="radarr_root_folder" data-choices="root_folders"></select>
+    <div class="actions"><button class="secondary" data-test>Test</button>
+      <span class="result" data-result></span></div>
+  </div>
+
+  <div class="card" data-service="qbittorrent">
+    <h2>qBittorrent <span class="pill" data-pill></span></h2>
+    <p class="muted">If qBittorrent runs behind a VPN container, use that
+    container's address (for example <code>http://gluetun:8080</code>).</p>
+    <label>Web UI URL</label><input data-key="qbittorrent_url" placeholder="http://qbittorrent:8080">
+    <div class="grid">
+      <div><label>Username</label><input data-key="qbittorrent_username" autocomplete="off"></div>
+      <div><label>Password</label><input data-key="qbittorrent_password" data-secret type="password" autocomplete="new-password"></div>
+    </div>
+    <div class="actions"><button class="secondary" data-test>Test</button>
+      <span class="result" data-result></span></div>
+  </div>
+
+  <div class="card" data-service="paths">
+    <h2>Streaming <span class="pill" data-pill></span></h2>
+    <label>Address your TVs use to reach this server</label>
+    <input data-key="range_host" placeholder="192.168.1.100">
+    <p class="muted">Goes into the stream links Jellyfin plays, so it must be
+    reachable from the TVs (not a container name).</p>
+    <div class="grid">
+      <div><label>Stream downloads, as qBittorrent sees them</label>
+        <input data-key="streamarr_savepath" placeholder="/data/torrents/streamarr"></div>
+      <div><label>Their parent folder, as Streamarr sees it</label>
+        <input data-key="downloads_root" placeholder="/data/torrents"></div>
+      <div><label>Streamarr library folder (Streamarr's view)</label>
+        <input data-key="streamarr_library_dir" placeholder="/data/media/streamarr"></div>
+      <div><label>Jellyfin library name for that folder</label>
+        <input data-key="streamarr_library_name" placeholder="Streamarr"></div>
+    </div>
+    <p class="muted">Create a Jellyfin library with that name pointing at the
+    library folder (as Jellyfin sees it). With one shared <code>/data</code>
+    mount every container sees the same paths.</p>
+    <div class="actions"><button class="secondary" data-test>Check folders</button>
+      <span class="result" data-result></span></div>
+  </div>
+
+  <div class="card" data-speed>
+    <h2>Internet speed</h2>
+    <p class="muted">Streamarr tunes itself to your line: how many releases
+    Play races at once, and how much Sonarr and Radarr may download while a
+    stream starts. Part of the line stays free for everyday use.</p>
+    <div class="grid">
+      <div><label>Download speed (Mbps)</label>
+        <input data-key="line_mbps" type="number" min="1" step="1" placeholder="e.g. 300"></div>
+      <div><label>Keep free for everyday use (%)</label>
+        <input data-key="line_headroom_percent" type="number" min="0" max="90" step="5" placeholder="20"></div>
+    </div>
+    <div class="actions"><button class="secondary" id="speedtest">Run a speed test</button>
+      <span id="speed_result" class="result"></span></div>
+    <p class="muted">The speed test downloads from Cloudflare's speed-test
+    service for about 8 seconds, from this server's network (behind your VPN
+    if Streamarr shares its network).</p>
+  </div>
+
+  <div class="card">
+    <h2>Save</h2>
+    <p class="muted">Writes <code id="config_path"></code> and restarts
+    Streamarr. Anything streaming right now will stop.</p>
+    <div class="actions"><button id="save">Save and restart</button>
+      <span id="save_result" class="result"></span></div>
+  </div>
+</div>
+
+<script>
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+let token = sessionStorage.getItem("streamarr_token") || "";
+
+async function call(method, path, body) {
+  const headers = {"Content-Type": "application/json"};
+  if (token) headers["X-Emby-Token"] = token;
+  const resp = await fetch(path, {method, headers,
+    body: body ? JSON.stringify(body) : undefined});
+  let data = {};
+  try { data = await resp.json(); } catch (e) {}
+  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  return data;
+}
+
+function show(el, cls, text) { el.className = "result " + cls; el.textContent = text; }
+
+function fields() {
+  const out = {};
+  for (const el of $$("[data-key]")) {
+    const v = el.value.trim();
+    if (el.hasAttribute("data-secret") && !v) continue;
+    out[el.dataset.key] = v;
+  }
+  return out;
+}
+
+function setValue(key, value) {
+  const el = $(`[data-key="${key}"]`);
+  if (!el || value === null || value === undefined) return;
+  if (el.tagName === "SELECT" && ![...el.options].some(o => o.value == value)) {
+    el.add(new Option(String(value), value));
+  }
+  el.value = value;
+}
+
+function markXml(service, path) {
+  const card = $(`[data-service="${service}"]`);
+  setValue(`${service}_config`, path || "");
+  $("[data-xml]", card).classList.toggle("hidden", !path);
+  const key = $(`[data-key="${service}_api_key"]`, card);
+  if (path) key.placeholder = "read from config.xml (or type a key)";
+}
+
+function fillChoices(card, result) {
+  for (const sel of $$("select[data-choices]", card)) {
+    const items = result[sel.dataset.choices] || [];
+    const current = sel.value;
+    sel.innerHTML = "";
+    for (const item of items) {
+      const opt = typeof item === "object"
+        ? new Option(`${item.name} (${item.id})`, item.id)
+        : new Option(item, item);
+      sel.add(opt);
+    }
+    if (current && [...sel.options].some(o => o.value == current)) sel.value = current;
+  }
+}
+
+async function test(card) {
+  const service = card.dataset.service;
+  const out = $("[data-result]", card), pill = $("[data-pill]", card);
+  show(out, "muted", "Testing…");
+  try {
+    const r = await call("POST", "/api/setup/test", {service, fields: fields()});
+    fillChoices(card, r);
+    let text = "Connected" + (r.version ? ` (version ${r.version})` : "");
+    if (service === "paths") text = "Folders look right";
+    if (r.indexers !== undefined) text += `, ${r.indexers} indexers enabled`;
+    if (r.key_created) {
+      text += ". Created a Streamarr API key";
+      const key = $('[data-key="jellyfin_api_key"]');
+      key.placeholder = "created; it will be saved";
+    }
+    show(out, r.warning ? "warn" : "ok", r.warning ? `${text}. ${r.warning}` : text);
+    pill.textContent = "OK"; pill.className = "pill ok";
+    return true;
+  } catch (e) {
+    show(out, "err", e.message);
+    pill.textContent = "not working"; pill.className = "pill";
+    return false;
+  }
+}
+
+async function load() {
+  const st = await call("GET", "/api/setup/state");
+  if (st.sign_in_required) {
+    $("#signin").classList.remove("hidden");
+    $("#form").classList.add("hidden");
+    return;
+  }
+  $("#signin").classList.add("hidden");
+  $("#form").classList.remove("hidden");
+  $("#config_path").textContent = st.config_path;
+  for (const [k, v] of Object.entries(st.values || {})) setValue(k, v);
+  if (!$('[data-key="range_host"]').value) setValue("range_host", location.hostname);
+  for (const [k, isSet] of Object.entries(st.secrets_set || {})) {
+    if (isSet) $(`[data-key="${k}"]`).placeholder = "saved; leave blank to keep";
+  }
+  for (const s of ["sonarr", "radarr", "prowlarr"]) {
+    if (st.values[`${s}_config`]) markXml(s, st.values[`${s}_config`]);
+  }
+  if (!st.configured) discover();
+}
+
+async function discover() {
+  const out = $("#discover_result");
+  show(out, "muted", "Looking…");
+  try {
+    const found = await call("POST", "/api/setup/discover",
+                             {host_hint: location.hostname});
+    const names = [];
+    for (const [service, info] of Object.entries(found)) {
+      const urlEl = $(`[data-key="${service}_url"]`);
+      if (info.url && !urlEl.value) { urlEl.value = info.url; names.push(service); }
+      else if (info.url) names.push(service);
+      if (info.config) markXml(service, info.config);
+    }
+    show(out, names.length ? "ok" : "warn",
+         names.length ? `Found ${names.join(", ")}.` : "Found nothing; type the addresses below.");
+  } catch (e) { show(out, "err", e.message); }
+}
+
+function describeTuning(t) {
+  return `Play will race up to ${t.race_size} releases; background downloads ` +
+    `capped at ${Math.round(t.qos_background_kbps / 125)} Mbps while a stream starts.`;
+}
+
+async function previewTuning() {
+  const mbps = $('[data-key="line_mbps"]').value.trim();
+  if (!mbps) return;
+  const headroom = $('[data-key="line_headroom_percent"]').value.trim() || 20;
+  try {
+    const t = await call("POST", "/api/setup/tuning",
+                         {line_mbps: mbps, line_headroom_percent: headroom});
+    show($("#speed_result"), "ok", describeTuning(t));
+  } catch (e) { show($("#speed_result"), "err", e.message); }
+}
+$('[data-key="line_mbps"]').onchange = previewTuning;
+$('[data-key="line_headroom_percent"]').onchange = previewTuning;
+
+$("#speedtest").onclick = async () => {
+  const out = $("#speed_result"), btn = $("#speedtest");
+  btn.disabled = true;
+  show(out, "muted", "Testing for about 8 seconds…");
+  try {
+    const r = await call("POST", "/api/setup/speedtest");
+    setValue("line_mbps", Math.round(r.mbps));
+    await previewTuning();
+    out.textContent = `Measured ${r.mbps} Mbps. ` + out.textContent;
+  } catch (e) { show(out, "err", e.message); }
+  btn.disabled = false;
+};
+
+$("#discover").onclick = discover;
+for (const card of $$("[data-service]")) $("[data-test]", card).onclick = () => test(card);
+
+$("#si_go").onclick = async () => {
+  const out = $("#si_result");
+  try {
+    const r = await call("POST", "/api/login",
+      {username: $("#si_user").value, password: $("#si_pass").value});
+    token = r.token; sessionStorage.setItem("streamarr_token", token);
+    await load();
+    if (!$("#signin").classList.contains("hidden"))
+      show(out, "err", "That account is not a Jellyfin administrator.");
+  } catch (e) { show(out, "err", e.message); }
+};
+
+$("#save").onclick = async () => {
+  const out = $("#save_result"), btn = $("#save");
+  btn.disabled = true;
+  show(out, "muted", "Testing everything…");
+  let failed = [];
+  for (const card of $$("[data-service]")) {
+    if (!(await test(card))) failed.push(card.dataset.service);
+  }
+  const optional = ["prowlarr", "paths"];
+  const blocking = failed.filter(s => !optional.includes(s));
+  if (blocking.length) {
+    show(out, "err", `Fix ${blocking.join(", ")} first.`);
+    btn.disabled = false; return;
+  }
+  if (failed.length && !confirm(`${failed.join(", ")} did not pass. Save anyway?`)) {
+    show(out, "warn", "Not saved."); btn.disabled = false; return;
+  }
+  try {
+    await call("POST", "/api/setup/save", {fields: fields()});
+    show(out, "ok", "Saved. Restarting…");
+    for (let i = 0; i < 40; i++) {
+      await new Promise(r => setTimeout(r, 1500));
+      try {
+        const h = await fetch("/api/health").then(r => r.json());
+        if (h.status === "ok" && !h.setup_required) {
+          out.innerHTML = 'Streamarr is running with the new settings. <a href="/">Open the picker</a>.';
+          out.className = "result ok"; btn.disabled = false; return;
+        }
+      } catch (e) {}
+    }
+    show(out, "warn", "Saved, but Streamarr has not come back yet. Check its logs.");
+  } catch (e) { show(out, "err", e.message); }
+  btn.disabled = false;
+};
+
+load().catch(e => {
+  const p = document.createElement("p");
+  p.className = "err"; p.textContent = `Could not load setup: ${e.message}`;
+  document.body.appendChild(p);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+[Unit]
+Description=Streamarr picker service (API + web picker)
+After=network-online.target
+Wants=network-online.target
+
+# Install: copy this file to /etc/systemd/system/streamarr-api.service,
+# then edit the paths below to match your checkout (the example uses
+# /opt/streamarr) and the User to the account that runs it:
+#   sudo cp packaging/systemd/streamarr-api.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now streamarr-api
+# The service reads its config from config.json in the working
+# directory (see config.example.json), or from STREAMARR_* env vars
+# (add Environment= lines below to set them).
+
+[Service]
+Type=simple
+User=streamarr
+WorkingDirectory=/opt/streamarr
+ExecStart=/usr/bin/python3 -m streamarr.api
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
