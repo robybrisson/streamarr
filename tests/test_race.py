@@ -264,6 +264,64 @@ class RaceTest(unittest.TestCase):
                       if h in qb.removed_at)
         self.assertGreaterEqual(added[H("c")], dropped)
 
+    def _late_batch_race(self, rates, first, late, **kw):
+        race, qb, _, clock = make(rates, **kw)
+
+        def batches():
+            yield first
+            deadline = time.monotonic() + 5
+            while clock.now < 3 and time.monotonic() < deadline:
+                time.sleep(0.001)
+            yield late
+
+        def sleep(seconds):    # let the search thread keep up
+            clock.now += seconds
+            time.sleep(0.005)
+        race.sleep = sleep
+        added = {}
+        real_add = qb.add
+
+        def add(s):
+            added[s["infoHash"]] = clock.now
+            real_add(s)
+        race.add = add
+        return race, qb, clock, added, batches
+
+    def test_well_seeded_late_release_takes_a_weak_lane(self):
+        # The first indexer filled both lanes with 6-seeder releases;
+        # a 500-seeder one arrives at 3 s and must not wait for a lane.
+        weak = [stream("a", seeders=6), stream("b", seeders=6)]
+        strong = stream("c", seeders=500)
+        race, qb, clock, added, batches = self._late_batch_race(
+            {H("a"): 50_000, H("b"): 50_000, H("c"): 4 * MB},
+            weak, [strong], size=2, protect=1)
+        winner = race.run(batches())
+        self.assertEqual(winner["infoHash"], H("c"))
+        self.assertLess(added[H("c")], 8)
+        self.assertLess(clock.now, 20)
+
+    def test_leaders_and_keeping_up_lanes_are_not_preempted(self):
+        # Both racing releases keep up with playback: a better-seeded
+        # one waits instead of taking a lane.
+        ok = [stream("a", seeders=6, size=1000 * MB),
+              stream("b", seeders=6, size=900 * MB)]
+        strong = stream("c", seeders=500)
+        race, qb, clock, added, batches = self._late_batch_race(
+            {H("a"): 600_000, H("b"): 600_000, H("c"): 4 * MB},
+            ok, [strong], size=2, protect=1, runtime=2700)
+        qb.sizes = {H("a"): 1000 * MB, H("b"): 900 * MB}
+        race.run(batches())
+        self.assertNotIn(H("c"), added)
+
+    def test_modestly_better_release_does_not_preempt(self):
+        weak = [stream("a", seeders=30), stream("b", seeders=30)]
+        better = stream("c", seeders=45)
+        race, qb, clock, added, batches = self._late_batch_race(
+            {H("a"): 10_000, H("b"): 10_000, H("c"): 4 * MB},
+            weak, [better], size=2, protect=1, max_seconds=40)
+        race.run(batches())
+        self.assertNotIn(H("c"), added)
+
     def test_dead_lane_makes_room_for_waiting_release(self):
         dead = [stream("a"), stream("b")]
         alive = stream("c")

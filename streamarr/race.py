@@ -29,6 +29,13 @@ line), so they don't starve the better ones; then the worst one goes,
 one at a time. A candidate that has received nothing for
 ``lane_seconds`` gives its lane to a waiting release.
 
+The lanes fill from whichever indexer answers first, which is often
+not the one with the well-seeded releases. So when a release arrives
+with far more seeders (``preempt_ratio`` times, and at least
+``preempt_margin`` more) than a trailing candidate that is not on
+track (keeping up and due to have its buffer within the target), it
+takes that candidate's lane. The leaders are never touched.
+
 After ``max_seconds`` with nothing good, the race gives up and says why
 (``reason``, with the best projection it saw), rather than handing the
 viewer a stream that would take half an hour to start or keep stalling.
@@ -104,7 +111,7 @@ class Race:
                  fast_seconds=8, max_seconds=300, observe_seconds=30,
                  lane_seconds=60, rate_window=20.0, runtime=3000,
                  keep_up=1.0, protect=3, line_bps=None, ready_seconds=60, ready_share=0.5,
-                 capacity_share=0.9,
+                 capacity_share=0.9, preempt_ratio=2.0, preempt_margin=20,
                  qualities=("1080p", "720p"), min_seeders=5, is_pack=None,
                  prefer=None, progress=None, need=None,
                  clock=None, sleep=None, poll=1.0):
@@ -125,6 +132,8 @@ class Race:
         self.protect = protect        # leaders never dropped for capacity
         self.line_bps = line_bps      # usable line, bytes/s (None: unknown)
         self.capacity_share = capacity_share
+        self.preempt_ratio = preempt_ratio
+        self.preempt_margin = preempt_margin
         self.qualities = {q.lower() for q in qualities} if qualities else None
         self.min_seeders = min_seeders
         self.is_pack = is_pack
@@ -444,6 +453,51 @@ class Race:
         measures.pop(worst, None)
         self.last_capacity_drop = now
 
+    def _preempt(self, measures, now):
+        """Lanes are full and a much better-seeded release is waiting:
+        it takes the lane of the weakest trailing candidate that is not
+        keeping up. Leaders, and candidates already good or keeping up,
+        are never swapped out."""
+        if (not self.pending or len(self.racing) < self.size
+                or self.at_capacity):
+            return
+        leaders = set(self._ranked(measures)[:self.protect])
+        # On track: keeps up and will have its buffer within the target.
+        trailing = [h for h, m in measures.items()
+                    if h not in leaders and not m["good"]
+                    and not (m["keeps_up"] and m["rate"] > 0
+                             and m["eta"] is not None
+                             and m["eta"] <= self.target_seconds)]
+        trailing.sort(key=lambda h: (self.racing[h].get("seeders") or 0,
+                                     measures[h]["rate"]))
+        for h in trailing:
+            if not self.pending:
+                return
+            have = self.racing[h].get("seeders") or 0
+            want = max(have * self.preempt_ratio, have + self.preempt_margin)
+            groups = {(s.get("group") or "").lower()
+                      for x, s in self.racing.items()
+                      if s.get("group") and x != h}
+            pick = None
+            for i, stream in enumerate(self.pending):
+                group = (stream.get("group") or "").lower()
+                if group and group in groups:
+                    continue
+                if (stream.get("seeders") or 0) >= want and (
+                        pick is None or (stream.get("seeders") or 0)
+                        > (self.pending[pick].get("seeders") or 0)):
+                    pick = i
+            if pick is None:
+                continue
+            stream = self.pending.pop(pick)
+            self._drop([h])
+            measures.pop(h, None)
+            if not self._start(stream, now):
+                continue
+            print(f"race: {stream.get('name', '')[:60]} "
+                  f"({stream.get('seeders')} seeders) took a lane from "
+                  f"one with {have}", flush=True)
+
     def _report(self, phase, measures, elapsed, winner=None):
         if not self.progress:
             return
@@ -599,6 +653,7 @@ class Race:
                             self._drop([h])
                             measures.pop(h, None)
                             break
+                self._preempt(measures, now)
                 self._report("racing", measures, elapsed)
                 self.sleep(self.poll)
         finally:

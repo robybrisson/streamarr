@@ -90,6 +90,21 @@ class PlayError(Exception):
     """The play flow could not start a stream."""
 
 
+def stream_trackers(stream):
+    """Our public trackers plus the ones the indexer's magnet listed.
+
+    A bare-hash magnet only finds peers through our list and DHT; the
+    release's own trackers are where most of its swarm announces, so
+    adding them connects to seeders sooner.
+    """
+    out = list(TRACKERS)
+    for tracker in (stream or {}).get("trackers") or []:
+        if tracker not in out and tracker.split(":", 1)[0] in (
+                "udp", "http", "https", "ws", "wss"):
+            out.append(tracker)
+    return out[:40]
+
+
 def build_magnet(info_hash, trackers=TRACKERS):
     """A magnet link for an infohash, with trackers attached."""
     parts = [f"magnet:?xt=urn:btih:{info_hash.lower()}"]
@@ -175,7 +190,8 @@ class Player:
         episode file still has 0 bytes.
         """
         info_hash = stream["infoHash"]
-        magnet = build_magnet(info_hash)
+        trackers = stream_trackers(stream)
+        magnet = build_magnet(info_hash, trackers)
         existing = self.downloader.status(info_hash)
         if existing:
             action = "reused"
@@ -185,7 +201,7 @@ class Player:
             self.downloader.add_magnet(
                 magnet, category=STREAMARR_CATEGORY,
                 savepath=STREAMARR_SAVEPATH, sequential=True,
-                trackers=TRACKERS)
+                trackers=trackers)
             action = "added"
         if not dry_run:
             _notify_torrent(info_hash)
@@ -292,10 +308,12 @@ class Player:
         Progress goes to hooks.on_race (the async job) when set.
         """
         def add(stream):
+            trackers = stream_trackers(stream)
             self.downloader.add_magnet(
-                build_magnet(stream["infoHash"]), category=STREAMARR_CATEGORY,
+                build_magnet(stream["infoHash"], trackers),
+                category=STREAMARR_CATEGORY,
                 savepath=STREAMARR_SAVEPATH, sequential=True,
-                trackers=TRACKERS)
+                trackers=trackers)
 
         line_mbps = float(config.get("line_mbps", 100) or 100)
         headroom = float(config.get("line_headroom_percent", 20) or 0)
@@ -466,10 +484,11 @@ class Player:
                     "info_hash": info_hash, "seeders": stream["seeders"],
                     "resolution": stream["resolution"],
                     "streams_found": len(streams)}
+        trackers = stream_trackers(stream)
         self.downloader.add_magnet(
-            build_magnet(info_hash), category=STREAMARR_CATEGORY,
+            build_magnet(info_hash, trackers), category=STREAMARR_CATEGORY,
             savepath=STREAMARR_SAVEPATH, sequential=True,
-            trackers=TRACKERS)
+            trackers=trackers)
         return {"action": "added", "stream": stream["name"],
                 "info_hash": info_hash, "seeders": stream["seeders"],
                 "resolution": stream["resolution"],

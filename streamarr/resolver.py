@@ -3,7 +3,7 @@
 Sources: the indexers the user configured (Prowlarr and/or Torznab
 endpoints — see streamarr/indexers.py); Streamarr ships none of its
 own. Results are merged, deduped by infohash, filtered (no cams,
-English audio required, wrong episodes dropped), quality-parsed, and
+English audio required, wrong episodes and other titles dropped), quality-parsed, and
 ranked: best quality first among releases with enough seeders to
 sustain playback, then by seeders.
 
@@ -11,6 +11,7 @@ Stdlib only.
 """
 
 import re
+import unicodedata
 
 from . import indexers
 
@@ -165,8 +166,19 @@ def _normalise(name, title, info_hash, seeders, size_bytes, provider):
 
 
 def _from_indexer(item):
-    return _normalise(item["name"], item["title"], item["info_hash"],
-                      item["seeders"], item["size_bytes"], item["provider"])
+    stream = _normalise(item["name"], item["title"], item["info_hash"],
+                        item["seeders"], item["size_bytes"], item["provider"])
+    if item.get("imdb_id"):
+        stream["imdb_id"] = item["imdb_id"]
+    if item.get("trackers"):
+        stream["trackers"] = list(item["trackers"])
+    return stream
+
+
+def _for_title(stream, title, series, imdb_id):
+    return matches_title(stream["title"] or stream["name"], title,
+                         series=series, imdb_id=imdb_id,
+                         stream_imdb=stream.get("imdb_id"))
 
 
 def _matches_episode(name, season, episode):
@@ -184,6 +196,100 @@ def _matches_episode(name, season, episode):
     if seasons:
         return any(int(s) == season for s in seasons)
     return True
+
+
+# Words that may follow a movie's title in a release name ("Dune Part
+# Two 2024 1080p", "Alien Directors Cut 1979"): anything else means a
+# different, longer title ("The Fall" must not take "The Fall Guy").
+_MOVIE_TAIL_WORDS = {
+    "extended", "remastered", "restored", "unrated", "uncut", "imax",
+    "directors", "director", "theatrical", "final", "cut", "edition",
+    "proper", "repack", "rerip", "limited", "internal", "complete",
+    "hdr", "hdr10", "dv", "sdr", "multi", "dual", "web", "webrip",
+    "webdl", "bluray", "brrip", "bdrip", "hdtv", "dvdrip", "remux",
+    "x264", "x265", "h264", "h265", "hevc", "av1", "10bit",
+}
+# Words a series may carry between its title and the episode tag
+# ("Ghosts US S01E01", "Doctor Who 2023 S01E01").
+_SERIES_GAP_WORDS = {"us", "uk", "au", "nz", "ca"}
+_YEAR_WORD_RE = re.compile(r"^(19|20)\d\d$")
+_RESOLUTION_WORD_RE = re.compile(r"^(2160|1080|720|576|480)[pi]$|^4k$|^uhd$")
+_SEASON_WORD_RE = re.compile(r"^s\d{1,2}(e\d{1,3})?$")
+# Site tags some indexers put before the release name.
+_PREFIX_RES = (
+    re.compile(r"^\s*(\[[^\]]*\]|【[^】]*】)\s*[-:]?\s*"),
+    re.compile(r"^\s*(www\.)?[a-z0-9-]+\.(org|com|net|to|se|me|cc|io|ws|"
+               r"tv|info|xyz|ru|lol|mx|nu|ch)\b\s*[-:]?\s*", re.IGNORECASE),
+)
+
+
+def _words(text):
+    """Lowercase ASCII words: accents folded, apostrophes dropped,
+    "&" read as "and"."""
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = text.lower().replace("&", " and ")
+    text = text.replace("'", "").replace("\u2019", "")
+    return re.findall(r"[a-z0-9]+", text)
+
+
+def _strip_site_prefix(release):
+    for _ in range(3):
+        before = release
+        for prefix in _PREFIX_RES:
+            release = prefix.sub("", release)
+        if release == before:
+            break
+    return release
+
+
+def _title_forms(title):
+    """The word lists a release may start with for ``title``: as given,
+    without a leading article, and without a trailing year."""
+    want = _words(title)
+    forms = [want]
+    if len(want) > 1 and _YEAR_WORD_RE.match(want[-1]):
+        forms.append(want[:-1])
+    for form in list(forms):
+        if len(form) > 1 and form[0] in ("the", "a", "an"):
+            forms.append(form[1:])
+    return [f for f in forms if f]
+
+
+def matches_title(name, title, series=False, imdb_id=None, stream_imdb=None):
+    """True if the release ``name`` is for ``title`` and not some other
+    show or movie the free-text search also returned.
+
+    An IMDb id on both sides decides on its own. Otherwise the release
+    (after any site tag) must start with the title, and what follows
+    must be what follows a title: for a series an optional year or
+    country and then the season/episode tag, for a movie a year, a
+    quality or an edition word. "I Kill the Bear S01E01" is not "The
+    Bear", and "The Fall Guy 2024" is not "The Fall".
+    """
+    if imdb_id and stream_imdb:
+        return str(imdb_id).lower() == str(stream_imdb).lower()
+    if not title:
+        return True
+    release = _strip_site_prefix((name or "").split("\n")[0])
+    words = _words(release)
+    for want in _title_forms(title):
+        if words[:len(want)] != want:
+            continue
+        rest = words[len(want):]
+        if series:
+            while rest and (_YEAR_WORD_RE.match(rest[0])
+                            or rest[0] in _SERIES_GAP_WORDS):
+                rest = rest[1:]
+            if (not rest or _SEASON_WORD_RE.match(rest[0])
+                    or rest[0] in ("season", "complete")):
+                return True
+        else:
+            if (not rest or _YEAR_WORD_RE.match(rest[0])
+                    or _RESOLUTION_WORD_RE.match(rest[0])
+                    or rest[0] in _MOVIE_TAIL_WORDS):
+                return True
+    return False
 
 
 def _is_season_pack(name):
@@ -271,6 +377,7 @@ def resolve_episode(imdb_id, season, episode, title=None, prefer=None,
                                      sources=sources, **ids)
     streams = [_from_indexer(item) for item in found
                if _matches_episode(item["name"], season, episode)]
+    streams = [s for s in streams if _for_title(s, title, True, imdb_id)]
     return _filter_and_rank(streams, prefer_single=True, prefer=prefer)
 
 
@@ -280,8 +387,9 @@ def resolve_movie(imdb_id, title=None, prefer=None, sources=None):
         return []
     found = indexers.search_all(title, indexers.CATEGORY_MOVIES,
                                 sources=sources, imdb_id=imdb_id)
-    return _filter_and_rank([_from_indexer(item) for item in found],
-                            prefer=prefer)
+    streams = [_from_indexer(item) for item in found]
+    streams = [s for s in streams if _for_title(s, title, False, imdb_id)]
+    return _filter_and_rank(streams, prefer=prefer)
 
 
 def auto_pick(streams):
@@ -312,6 +420,8 @@ def iter_episode_streams(imdb_id, season, episode, title=None, sources=None):
             stream = _from_indexer(item)
             if stream["infoHash"] in seen or not _acceptable(stream):
                 continue
+            if not _for_title(stream, title, True, imdb_id):
+                continue
             seen.add(stream["infoHash"])
             new.append(stream)
         if new:
@@ -329,6 +439,8 @@ def iter_movie_streams(imdb_id, title=None, sources=None):
         for item in batch:
             stream = _from_indexer(item)
             if stream["infoHash"] in seen or not _acceptable(stream):
+                continue
+            if not _for_title(stream, title, False, imdb_id):
                 continue
             seen.add(stream["infoHash"])
             new.append(stream)
