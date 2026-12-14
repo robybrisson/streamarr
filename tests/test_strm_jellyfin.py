@@ -185,6 +185,17 @@ class TestJellyfinClient(unittest.TestCase):
         self.assertIn("Recursive=true", req.full_url)
         self.assertIn("ParentId=abc123", req.full_url)
 
+    def test_find_item_by_path_matches_file_name_in_library(self):
+        # Streamarr writes /srv/x/Streamarr/..., Jellyfin lists
+        # /media/Streamarr/...: the exact path never matched.
+        body = json.dumps({"Items": [
+            {"Id": "7", "Path": "/media/Streamarr/9-1-1 S10E03.strm"},
+        ]}).encode()
+        _capture_urlopen(self, body)
+        item = self.client.find_item_by_path(
+            "/srv/x/Streamarr/9-1-1 S10E03.strm", library_id="abc123")
+        self.assertEqual(item["Id"], "7")
+
     def test_find_item_by_path_missing(self):
         body = json.dumps({"Items": []}).encode()
         _capture_urlopen(self, body)

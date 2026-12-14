@@ -259,6 +259,23 @@ def _title_forms(title, series=False):
     return [f for f in forms if f]
 
 
+def _after_title(words, want):
+    """The release words after the title ``want``, or None if the release
+    doesn't start with it. Word breaks may differ ("911" for "9-1-1",
+    "Spiderman" for "Spider-Man") as long as they end together."""
+    if words[:len(want)] == want:
+        return words[len(want):]
+    target = "".join(want)
+    joined = ""
+    for i, word in enumerate(words):
+        joined += word
+        if joined == target:
+            return words[i + 1:]
+        if not target.startswith(joined):
+            return None
+    return None
+
+
 def matches_title(name, title, series=False, imdb_id=None, stream_imdb=None):
     """True if the release ``name`` is for ``title`` and not some other
     show or movie the free-text search also returned.
@@ -277,9 +294,9 @@ def matches_title(name, title, series=False, imdb_id=None, stream_imdb=None):
     release = _strip_site_prefix((name or "").split("\n")[0])
     words = _words(release)
     for want in _title_forms(title, series):
-        if words[:len(want)] != want:
+        rest = _after_title(words, want)
+        if rest is None:
             continue
-        rest = words[len(want):]
         if series:
             while rest and (_YEAR_WORD_RE.match(rest[0])
                             or rest[0] in _SERIES_GAP_WORDS):

@@ -24,6 +24,21 @@ class TestSeriesTitles(unittest.TestCase):
             title = "Ghosts" if name.startswith("Ghosts") else "The Bear"
             self.assertTrue(matches_title(name, title, series=True), name)
 
+    def test_south_park_is_not_9_1_1(self):
+        # The live LG test played this for 9-1-1 S10E03.
+        self.assertFalse(matches_title(
+            "www.Torrenting.com - South Park S10E03 Cartoon Wars 1 REPACK "
+            "1080p BluRay DD2 0 x264-CtrlHD", "9-1-1", series=True))
+        for name in ("9-1-1.S10E03.1080p.WEB.h264-ETHEL",
+                     "911 S10E03 1080p WEB h264", "9 1 1 S10E03 720p"):
+            self.assertTrue(matches_title(name, "9-1-1", series=True), name)
+        self.assertFalse(matches_title("9-1-1 Lone Star S05E03 1080p",
+                                       "9-1-1", series=True))
+
+    def test_word_breaks_may_differ(self):
+        self.assertTrue(matches_title("Spiderman.No.Way.Home.2021.1080p",
+                                      "Spider-Man: No Way Home"))
+
     def test_spin_off_with_a_longer_title_is_rejected(self):
         self.assertFalse(matches_title(
             "Dune Prophecy S01E01 1080p WEB h264-ETHEL", "Dune", series=True))

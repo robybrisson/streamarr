@@ -70,6 +70,11 @@ TRACKERS = [
     "udp://tracker.i2p.rocks:6969/announce",
 ]
 
+# How often the Play handoff re-checks qBittorrent and Jellyfin, and
+# how long it waits for Jellyfin to list a new .strm.
+HANDOFF_POLL = 1
+JELLYFIN_WAIT_SECONDS = int(config.get("jellyfin_wait_seconds", 20) or 0)
+
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".webm"}
 
 # Sonarr/Radarr see the media under /data/...; Jellyfin mounts the
@@ -215,9 +220,11 @@ class Player:
                     "reason": "torrent not in qBittorrent"}
         streamable = self.downloader.is_streamable(info_hash)
         waited = 0
+        # One-second polls: a raced winner usually has its buffer
+        # already, and every second here is a second before Play.
         while not streamable and not dry_run and waited < wait_seconds:
-            time.sleep(5)
-            waited += 5
+            time.sleep(HANDOFF_POLL)
+            waited += HANDOFF_POLL
             streamable = self.downloader.is_streamable(info_hash)
         current = self.downloader.status(info_hash) or current
         result = {
@@ -245,8 +252,8 @@ class Player:
         # lies for season packs (other episodes can be downloading).
         while (video.get("progress", 0) < 0.02 and not dry_run
                and waited < wait_seconds):
-            time.sleep(5)
-            waited += 5
+            time.sleep(HANDOFF_POLL)
+            waited += HANDOFF_POLL
             files = self.downloader.files(info_hash)
             video = pick_video_file(files, episode_tag=episode_tag)
             if video is None:
@@ -282,12 +289,17 @@ class Player:
         result["strm_path"] = path
         library_id = self._streamarr_library_id()
         self.jellyfin.refresh_library(library_id)
+        # Jellyfin scans the small Streamarr library in about 10-15 s.
+        # Poll every second so the item is handed over as soon as it
+        # exists; the TV can play the stream URL without it, so don't
+        # hold Play for long.
         item = None
-        for _ in range(6):
+        deadline = time.monotonic() + JELLYFIN_WAIT_SECONDS
+        while True:
             item = self.jellyfin.find_item_by_path(path, library_id)
-            if item:
+            if item or time.monotonic() >= deadline:
                 break
-            time.sleep(5)
+            time.sleep(HANDOFF_POLL)
         if item:
             result["jellyfin_item_id"] = item.get("Id")
             result["playback"] = self.jellyfin.playback_info(item["Id"])

@@ -72,18 +72,29 @@ class JellyfinClient:
         return True
 
     def find_item_by_path(self, path, library_id=None):
-        """Find a library item by its exact file path, or None.
+        """Find a library item by its file path, or None.
 
         Searches recursively; pass library_id to scope the search to
-        one library instead of the whole server.
+        one library instead of the whole server. Within one library the
+        file name alone also matches: Jellyfin often mounts the folder
+        under another path than the one Streamarr writes to
+        (/srv/media/Streamarr vs /media/Streamarr), and an exact match
+        then never succeeds.
         """
         params = {"Recursive": "true", "Fields": "Path"}
         if library_id:
             params["ParentId"] = library_id
         result = self._request("GET", "/Items", params=params)
-        for item in result.get("Items", []):
+        items = result.get("Items", []) if result else []
+        for item in items:
             if item.get("Path") == path:
                 return item
+        if library_id:
+            name = path.replace("\\", "/").rsplit("/", 1)[-1]
+            for item in items:
+                other = (item.get("Path") or "").replace("\\", "/")
+                if name and other.rsplit("/", 1)[-1] == name:
+                    return item
         return None
 
     def playback_info(self, item_id):
