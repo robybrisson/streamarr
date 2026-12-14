@@ -43,6 +43,7 @@ class FakeQB:
         self.removed = []
         self.removed_at = {}
         self.sizes = {}             # hash -> exact size once known
+        self.complete = set()       # hashes already fully downloaded
 
     def add(self, s):
         self.added_at[s["infoHash"]] = self.clock()
@@ -62,6 +63,11 @@ class FakeQB:
         else:
             rate = self.rates.get(h, 0)
             got, speed = int(rate * age), rate
+        if h in self.complete:
+            # Finished and seeding: nothing more comes in.
+            size = self.sizes.get(h, 0)
+            return {"downloaded": size, "dlspeed": 0, "num_seeds": 0,
+                    "num_peers": 0, "size": size, "progress": 1.0}
         return {"downloaded": got, "dlspeed": speed,
                 "num_seeds": 2 if speed else 0, "num_peers": 0,
                 "size": self.sizes.get(h, 0)}
@@ -391,6 +397,33 @@ class RaceTest(unittest.TestCase):
         race, _, _, _ = make({})
         self.assertIsNone(race.run(iter([])))
         self.assertEqual(race.reason, "no streams found")
+
+    def test_already_downloaded_stream_plays_at_once(self):
+        # The Simpsons S01E01: an earlier Play had downloaded the whole
+        # file. It receives 0 B/s, which read as "too slow to keep
+        # playing" and the race sat on a 100% buffer until it gave up.
+        race, qb, reports, clock = make({H("a"): 0, H("b"): SLOW},
+                                        existing=[H("a")])
+        qb.complete.add(H("a"))
+        qb.sizes[H("a")] = 300 * MB
+        winner = race.run(iter([[stream("a"), stream("b")]]))
+        self.assertEqual(winner["infoHash"], H("a"))
+        self.assertLess(clock.now, 3)
+        self.assertEqual(reports[-1]["phase"], "picked")
+        self.assertNotIn(H("a"), qb.removed)
+
+    def test_already_downloaded_beats_a_fast_better_stream(self):
+        # A finished download needs no waiting at all; a faster,
+        # higher-quality one would still need its buffer.
+        hd = stream("a", resolution="1080p")
+        sd = stream("b", resolution="720p")
+        race, qb, _, clock = make({H("a"): 10 * MB, H("b"): 0},
+                                  existing=[H("b")])
+        qb.complete.add(H("b"))
+        qb.sizes[H("b")] = 300 * MB
+        winner = race.run(iter([[hd, sd]]))
+        self.assertEqual(winner["infoHash"], H("b"))
+        self.assertLess(clock.now, 3)
 
     def test_existing_torrent_is_never_deleted(self):
         a, b = stream("a"), stream("b")

@@ -309,7 +309,15 @@ class Race:
         good = (age >= trust_after and need > 0 and downloaded > 0
                 and rate > 0 and eta is not None
                 and eta <= self.target_seconds and keeps_up)
-        return {"downloaded": downloaded, "need": need, "left": left,
+        # Already fully downloaded (an earlier Play or a prefetch got
+        # it): it downloads nothing more, so its rate is 0, but it never
+        # has to keep up with anything. It plays at once.
+        complete = float(live.get("progress") or 0) >= 1.0
+        if complete:
+            downloaded = max(downloaded, size, need)
+            left, eta, keeps_up, good = 0, 0, True, True
+        return {"complete": complete,
+                "downloaded": downloaded, "need": need, "left": left,
                 "rate": rate, "eta": eta, "age": age, "needed": needed,
                 "keeps_up": keeps_up, "good": good, "ratio": ratio,
                 "trust_after": trust_after,
@@ -615,9 +623,12 @@ class Race:
                     if m["age"] >= self.observe_seconds:
                         self._note_best(h, m)
                 good = [h for h, m in measures.items() if m["good"]]
-                best = (max(good, key=lambda h: self._score(h, measures[h]))
-                        if good else None)
-                if best is not None and self._worth_waiting_for(best, measures):
+                complete = [h for h in good if measures[h]["complete"]]
+                pool = complete or good
+                best = (max(pool, key=lambda h: self._score(h, measures[h]))
+                        if pool else None)
+                if (best is not None and not complete
+                        and self._worth_waiting_for(best, measures)):
                     best = None
                 if best is None and not good:
                     best = self._ready_fallback(measures, elapsed)

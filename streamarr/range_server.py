@@ -52,6 +52,9 @@ STREAMARR_CATEGORY = "streamarr"
 SERVED_SUBDIRS = ("incomplete", os.path.basename(
     config.get("streamarr_savepath", "/data/Downloads/streamarr")) or
     "streamarr")
+# How long a request for a stream URL waits for its file to reappear
+# while qBittorrent moves a finished download to the save dir.
+MOVE_GRACE_SECONDS = 3.0
 
 
 class DownloadChecker:
@@ -70,6 +73,7 @@ class DownloadChecker:
         self.category = category
         self.ttl = ttl
         self._map = {}
+        self._piece_sizes = {}  # hash -> piece length (never changes)
         # None until the first rebuild. (Starting at 0.0 skipped the
         # first rebuild whenever time.monotonic() was still under the
         # TTL, e.g. on a freshly booted machine or container.)
@@ -104,17 +108,66 @@ class DownloadChecker:
                     f"range-server: files lookup failed for {info_hash}: "
                     f"{exc}\n")
                 continue
+            files = sorted(files, key=lambda e: int(e.get("index", 0) or 0))
+            partial = [e for e in files
+                       if int(e.get("size", 0) or 0) > 0
+                       and float(e.get("progress", 0) or 0) < 1.0]
+            if not partial:
+                continue  # complete files need no gating
+            pieces = self._pieces(info_hash)
+            offset = 0
+            offsets = {}
             for entry in files:
+                offsets[id(entry)] = offset
+                offset += int(entry.get("size", 0) or 0)
+            for entry in partial:
                 size = int(entry.get("size", 0) or 0)
                 progress = float(entry.get("progress", 0) or 0)
-                if size <= 0 or progress >= 1.0:
-                    continue  # complete files need no gating
+                if pieces is not None:
+                    have = self._contiguous(pieces, offsets[id(entry)], size)
+                else:
+                    # No piece map: the old estimate (it can overstate a
+                    # sequential download that has holes).
+                    have = int(progress * size)
                 name = entry.get("name") or ""
                 # Partial files live in the temp path ("incomplete/")
                 # until the torrent completes and moves to the save dir.
-                fresh[os.path.join("incomplete", name)] = (
-                    int(progress * size), size)
+                fresh[os.path.join("incomplete", name)] = (have, size)
         self._map = fresh
+
+    def _pieces(self, info_hash):
+        """(piece_size, states) for a torrent, or None if unavailable.
+
+        File progress counts every finished piece, including ones past a
+        gap that sequential download has not filled yet, so it can
+        overstate how far a player can read without hitting zeros. The
+        piece map gives the real contiguous prefix."""
+        piece_states = getattr(self.client, "piece_states", None)
+        if piece_states is None:
+            return None
+        try:
+            size = self._piece_sizes.get(info_hash)
+            if not size:
+                size = int(self.client.piece_size(info_hash) or 0)
+                if size > 0:
+                    self._piece_sizes[info_hash] = size
+            if not size:
+                return None
+            return size, piece_states(info_hash)
+        except (QBittorrentError, OSError, ValueError) as exc:
+            sys.stderr.write(f"range-server: piece lookup failed for "
+                             f"{info_hash}: {exc}\n")
+            return None
+
+    @staticmethod
+    def _contiguous(pieces, start, size):
+        """Bytes of the file at torrent offset ``start`` that are
+        downloaded without a gap from its first byte."""
+        piece_size, states = pieces
+        index = start // piece_size
+        while index < len(states) and states[index] == 2:
+            index += 1
+        return max(0, min(size, index * piece_size - start))
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -169,16 +222,31 @@ class Handler(SimpleHTTPRequestHandler):
         """
         root = os.path.realpath(self.directory)
         allowed = [os.path.join(root, sub) for sub in SERVED_SUBDIRS]
-        first = rel.split("/", 1)[0]
-        candidates = ([rel] if first in SERVED_SUBDIRS else
-                      [f"{sub}/{rel}" for sub in SERVED_SUBDIRS])
-        for candidate in candidates:
-            path = os.path.realpath(os.path.join(root, candidate))
-            if not any(path.startswith(base + os.sep) for base in allowed):
-                continue
-            if os.path.isfile(path):
-                return path
-        return None
+        first, _, rest = rel.partition("/")
+        if first in SERVED_SUBDIRS and rest:
+            # A prefixed URL names where the file was when the .strm was
+            # written. qBittorrent moves a finished download from
+            # "incomplete/" to the save dir, under the same name, while
+            # it may still be playing: look in the other folder too.
+            candidates = [rel] + [f"{sub}/{rest}" for sub in SERVED_SUBDIRS
+                                  if sub != first]
+        else:
+            candidates = [f"{sub}/{rel}" for sub in SERVED_SUBDIRS]
+        # The move itself takes a moment, when the file is in neither
+        # folder: wait a little before calling it missing.
+        grace = MOVE_GRACE_SECONDS if first in SERVED_SUBDIRS and rest else 0
+        deadline = time.monotonic() + grace
+        while True:
+            for candidate in candidates:
+                path = os.path.realpath(os.path.join(root, candidate))
+                if not any(path.startswith(base + os.sep)
+                           for base in allowed):
+                    continue
+                if os.path.isfile(path):
+                    return path
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)
 
     def send_head(self):
         # SimpleHTTPRequestHandler in py3.9+ does not do Range; implement it.

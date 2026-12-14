@@ -46,7 +46,44 @@ class FakeClient:
         ]
 
 
+class PieceClient(FakeClient):
+    """Two files in one torrent, 100-byte pieces. The second file's
+    progress says 40% but piece 12 (its bytes 200-299) is missing."""
+
+    def files(self, info_hash):
+        return [
+            {"name": "Pack/E01.mkv", "size": 1000, "progress": 1.0,
+             "index": 0},
+            {"name": "Pack/E02.mkv", "size": 1000, "progress": 0.4,
+             "index": 1},
+        ]
+
+    def piece_size(self, info_hash):
+        return 100
+
+    def piece_states(self, info_hash):
+        states = [2] * 10 + [2, 2, 0, 2, 2] + [0] * 5
+        return states
+
+
 class TestDownloadChecker(unittest.TestCase):
+    def test_frontier_stops_at_first_missing_piece(self):
+        # Progress counts pieces past a gap; serving up to it would
+        # hand the player zeros from the sparse file.
+        checker = DownloadChecker(client=PieceClient())
+        self.assertEqual(checker.frontier("incomplete/Pack/E02.mkv"),
+                         (200, 1000))
+
+    def test_piece_lookup_failure_falls_back_to_progress(self):
+        client = PieceClient()
+
+        def broken(info_hash):
+            raise QBittorrentError("down")
+        client.piece_states = broken
+        checker = DownloadChecker(client=client)
+        self.assertEqual(checker.frontier("incomplete/Pack/E02.mkv"),
+                         (400, 1000))
+
     def test_partial_file_frontier(self):
         checker = DownloadChecker(client=FakeClient())
         self.assertEqual(checker.frontier("incomplete/Show.S01E01.mkv"),
@@ -174,6 +211,49 @@ class RangeServerTestCase(unittest.TestCase):
             "/" + self.NAME, {"Range": "bytes=0-99"})
         self.assertEqual(status, 206)
         self.assertEqual(body, b"C" * 100)
+
+
+class FinishedDownloadTestCase(RangeServerTestCase):
+    """qBittorrent moves a finished download from incomplete/ to
+    streamarr/ while it may be playing from an incomplete/ URL."""
+
+    def _move(self):
+        os.unlink(os.path.join(self.tmpdir, self.FILE))
+        os.makedirs(os.path.join(self.tmpdir, "streamarr"), exist_ok=True)
+        with open(os.path.join(self.tmpdir, "streamarr", self.NAME),
+                  "wb") as handle:
+            handle.write(b"D" * 1000)
+
+    def test_incomplete_url_follows_the_finished_file(self):
+        self._serve({})
+        self._move()
+        status, _, body = self._request(
+            "/" + self.FILE, {"Range": "bytes=0-99"})
+        self.assertEqual(status, 206)
+        self.assertEqual(body, b"D" * 100)
+
+    def test_secret_incomplete_url_follows_the_finished_file(self):
+        self._serve({}, secret="s3cret", allow_legacy=False)
+        self._move()
+        status, _, body = self._request(
+            "/s3cret/" + self.FILE, {"Range": "bytes=900-"})
+        self.assertEqual(status, 206)
+        self.assertEqual(body, b"D" * 100)
+
+    def test_file_mid_move_is_waited_for(self):
+        self._serve({})
+        os.unlink(os.path.join(self.tmpdir, self.FILE))
+        timer = threading.Timer(0.5, lambda: (
+            os.makedirs(os.path.join(self.tmpdir, "streamarr"),
+                        exist_ok=True),
+            open(os.path.join(self.tmpdir, "streamarr", self.NAME),
+                 "wb").write(b"E" * 1000)))
+        timer.start()
+        status, _, body = self._request(
+            "/" + self.FILE, {"Range": "bytes=0-9"})
+        timer.join()
+        self.assertEqual(status, 206)
+        self.assertEqual(body, b"E" * 10)
 
 
 class RangeServerLockdownTestCase(RangeServerTestCase):
