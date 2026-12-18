@@ -159,7 +159,8 @@ class TestJellyfinClient(unittest.TestCase):
         self.assertEqual(req.get_method(), "GET")
         self.assertEqual(req.full_url,
                          "http://192.168.1.100:8096/Library/VirtualFolders")
-        self.assertEqual(req.get_header("X-emby-token"), "test-api-key")
+        self.assertIn('Token="test-api-key"',
+                      req.get_header("Authorization") or "")
 
     def test_refresh_library_posts_with_library_id(self):
         seen = _capture_urlopen(self, b"")  # 204, empty body

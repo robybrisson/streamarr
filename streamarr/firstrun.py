@@ -36,7 +36,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config
+from . import config, jellyfin
 
 # Exit code that asks the launcher (python -m streamarr.run) to restart
 # the API and range server with the new config.
@@ -403,7 +403,7 @@ def _test_jellyfin(fields):
         raise SetupError("enter a Jellyfin API key (Dashboard > API Keys), "
                          "or an administrator's username and password to "
                          "create one")
-    headers = {"X-Emby-Token": key}
+    headers = {"Authorization": jellyfin._token_auth_header(key)}
     status, body, _ = _request(base + "/System/Info", headers=headers)
     if status == 0:
         raise SetupError(f"could not reach Jellyfin at {base}")

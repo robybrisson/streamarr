@@ -35,7 +35,7 @@ class FakeStack(BaseHTTPRequestHandler):
 
     def do_GET(self):
         arr_ok = self.headers.get("X-Api-Key") == KEY
-        jf_ok = self.headers.get("X-Emby-Token") == KEY
+        jf_ok = ('Token="' + KEY + '"') in (self.headers.get("Authorization") or "")
         if self.path == "/ping":
             return self._send(200, {"status": "OK"})
         if self.path == "/api/v3/system/status":

@@ -1,7 +1,8 @@
 """Streamarr Jellyfin client — read libraries/items, trigger scans,
 check whether a .strm item can direct-play.
 
-Auth is the X-Emby-Token header with a Jellyfin API key. The key is
+Auth is the Authorization: MediaBrowser header with a Jellyfin
+API key (legacy X-Emby-Token is disabled by Jellyfin 12). The key is
 never stored here: callers read it at runtime (e.g. from the ApiKeys
 table in Jellyfin's jellyfin.db) and pass it in.
 
@@ -37,7 +38,7 @@ class JellyfinClient:
         if params:
             url += "?" + urllib.parse.urlencode(params)
         data = None
-        headers = {"X-Emby-Token": self.api_key}
+        headers = {"Authorization": _token_auth_header(self.api_key)}
         if json_body is not None:
             data = json.dumps(json_body).encode("utf-8")
             headers["Content-Type"] = "application/json"
