@@ -243,11 +243,13 @@ class FinishedDownloadTestCase(RangeServerTestCase):
     def test_file_mid_move_is_waited_for(self):
         self._serve({})
         os.unlink(os.path.join(self.tmpdir, self.FILE))
-        timer = threading.Timer(0.5, lambda: (
+        def arrive():
             os.makedirs(os.path.join(self.tmpdir, "streamarr"),
-                        exist_ok=True),
-            open(os.path.join(self.tmpdir, "streamarr", self.NAME),
-                 "wb").write(b"E" * 1000)))
+                        exist_ok=True)
+            with open(os.path.join(self.tmpdir, "streamarr", self.NAME),
+                      "wb") as handle:
+                handle.write(b"E" * 1000)
+        timer = threading.Timer(0.5, arrive)
         timer.start()
         status, _, body = self._request(
             "/" + self.FILE, {"Range": "bytes=0-9"})

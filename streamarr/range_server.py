@@ -243,7 +243,13 @@ class Handler(SimpleHTTPRequestHandler):
                            for base in allowed):
                     continue
                 if os.path.isfile(path):
-                    return path
+                    # A cross-filesystem move copies: the destination
+                    # exists empty/growing before it is complete.
+                    # Within the grace window, a zero-size file is
+                    # still arriving — keep waiting rather than 416.
+                    if os.path.getsize(path) > 0 or \
+                            time.monotonic() >= deadline:
+                        return path
             if time.monotonic() >= deadline:
                 return None
             time.sleep(0.25)

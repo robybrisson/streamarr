@@ -10,7 +10,7 @@ class TestStreamUrlFor(unittest.TestCase):
         url = stream_url_for(
             "/srv/media/Downloads/incomplete", "stale-or-hash-name",
             "Pack Folder/Show - S01E01 - Pilot.mkv",
-            host="192.168.1.100")
+            host="192.168.1.100", secret="")
         self.assertEqual(
             url,
             "http://192.168.1.100:8901/Pack%20Folder/Show%20-%20S01E01%20-%20Pilot.mkv")
@@ -18,7 +18,7 @@ class TestStreamUrlFor(unittest.TestCase):
     def test_bare_filename_gets_top_folder(self):
         url = stream_url_for(
             "/srv/media/Downloads/incomplete", "Top Folder", "file.mkv",
-            host="192.168.1.100")
+            host="192.168.1.100", secret="")
         self.assertEqual(
             url, "http://192.168.1.100:8901/Top%20Folder/file.mkv")
 

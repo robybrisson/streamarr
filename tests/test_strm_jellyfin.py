@@ -114,7 +114,7 @@ class TestStreamUrlFor(unittest.TestCase):
             "/srv/media/Downloads/incomplete",
             "www.UIndex.org - Stranger.Things.S05E01.HDR.2160P.WEB.H265-POKE",
             "stranger.things.s05e01.hdr.2160p.web.h265-poke.mkv",
-            host="192.168.1.100")
+            host="192.168.1.100", secret="")
         self.assertEqual(
             url,
             "http://192.168.1.100:8901/www.UIndex.org%20-%20Stranger.Things."
@@ -128,7 +128,7 @@ class TestStreamUrlFor(unittest.TestCase):
 
     def test_custom_host_port(self):
         url = strm.stream_url_for("/incomplete", "Top", "f.mkv",
-                                  host="10.0.0.5", port=9999)
+                                  host="10.0.0.5", port=9999, secret="")
         self.assertTrue(url.startswith("http://10.0.0.5:9999/Top/f.mkv"))
 
     def test_absolute_top_folder_under_root(self):
