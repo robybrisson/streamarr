@@ -150,6 +150,30 @@ class QBittorrentClient:
         return urllib.parse.urlencode(
             {k: v for k, v in fields.items() if v is not None}).encode()
 
+    # -- settings -----------------------------------------------------------
+
+    def preferences(self):
+        """qBittorrent's application preferences as a dict."""
+        _, body = self._request("GET", "/api/v2/app/preferences")
+        return json.loads(body)
+
+    def apply_preferences(self, wanted):
+        """Set the preferences in ``wanted`` that differ; return those.
+
+        Settings already at the wanted value, and settings not named,
+        are not touched. Keys qBittorrent doesn't know are skipped, so a
+        typo or an older qBittorrent doesn't fail the rest.
+        """
+        if not wanted:
+            return {}
+        current = self.preferences()
+        changes = {key: value for key, value in wanted.items()
+                   if key in current and current[key] != value}
+        if changes:
+            self._request("POST", "/api/v2/app/setPreferences",
+                          self._form({"json": json.dumps(changes)}))
+        return changes
+
     # -- torrent management -------------------------------------------------
 
     @staticmethod

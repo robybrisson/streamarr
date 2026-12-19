@@ -200,6 +200,7 @@ the file. With neither, the built-in example defaults apply.
 | `qbittorrent_url` | qBittorrent Web UI URL |
 | `qbittorrent_credentials` | Path to a `credentials.json` with a `qbittorrent` object (`username`, `password`) |
 | `qbittorrent_username`, `qbittorrent_password` | Credentials to use directly (optional) |
+| `qbittorrent_preferences` | qBittorrent settings applied at every start, only where they differ (default: 100 new connections a second, 2000 connections, 200 per torrent, so race lanes reach their peers fast). `{}` leaves qBittorrent alone |
 | `api_host`, `api_port` | Picker/API bind (default `0.0.0.0:8902`) |
 | `jellyfin_auth` | Require a Jellyfin sign-in for the API (default `true`; see Security) |
 | `api_token` | Optional shared secret for scripts, sent as `X-Streamarr-Token` |
