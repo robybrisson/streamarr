@@ -122,7 +122,7 @@ class TestPlay(ApiTestCase):
         self.assertEqual(ctx.exception.status, 400)
 
     def test_chosen_stream_not_in_list_is_400(self):
-        self.player.library.episode_has_file.return_value = False
+        self.player.owned_episode_result.return_value = None
         with patch("streamarr.api.resolve_episode",
                    return_value=[_stream()]):
             with self.assertRaises(ApiError) as ctx:
@@ -137,7 +137,7 @@ class TestPlay(ApiTestCase):
         self.player._start_stream.return_value = {
             "streamable": True, "info_hash": stream["infoHash"],
             "stream": stream["name"]}
-        self.player.library.episode_has_file.return_value = False
+        self.player.owned_episode_result.return_value = None
         with patch("streamarr.api.resolve_episode",
                    return_value=[stream]):
             result = self.api.play({
@@ -154,7 +154,7 @@ class TestPlay(ApiTestCase):
             "stream": stream["name"]}
         # Series is in Sonarr, but this episode has no file: must play.
         self.player.library.is_series_in_library.return_value = True
-        self.player.library.episode_has_file.return_value = False
+        self.player.owned_episode_result.return_value = None
         with patch("streamarr.api.resolve_episode",
                    return_value=[stream]):
             result = self.api.play({

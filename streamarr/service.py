@@ -393,7 +393,56 @@ class Player:
             "jellyfin_url": (f"{JELLYFIN_URL}/web/index.html#!/details"
                              f"?id={item_id}"),
             "library_path": arr_path,
+            "jellyfin_title": item.get("Name"),
+            "jellyfin_provider_ids": item.get("ProviderIds") or {},
         }
+
+
+    def owned_movie_result(self, title, tmdb_id):
+        """Playable library result for an owned movie, or None.
+
+        Only owned when Radarr actually has a file AND that file
+        resolves to a Jellyfin item by path (even if Jellyfin
+        misidentified it under another title/provider id). Otherwise
+        None: caller falls through to streaming instead of
+        dead-ending on a bare "already owned".
+        """
+        movie_file = self.library.movie_file(tmdb_id)
+        if not isinstance(movie_file, dict):
+            return None
+        library = self._library_playback(movie_file.get("path"), title)
+        if library is None:
+            return None
+        library["already_owned"] = True
+        library["reason"] = "movie already in library"
+        jellyfin_tmdb = (library.get("jellyfin_provider_ids") or {}).get("Tmdb")
+        if jellyfin_tmdb is not None and str(jellyfin_tmdb) != str(tmdb_id):
+            library["provider_id_mismatch"] = {
+                "expected_tmdb_id": tmdb_id,
+                "jellyfin_tmdb_id": jellyfin_tmdb,
+            }
+        return library
+
+    def owned_episode_result(self, title, season, episode, tvdb_id):
+        """Playable library result for an owned episode, or None."""
+        episode_file = self.library.episode_file(tvdb_id, season, episode)
+        if not isinstance(episode_file, dict):
+            return None
+        library = self._library_playback(
+            episode_file.get("path"),
+            f"{title} S{season:02d}E{episode:02d}")
+        if library is None:
+            return None
+        library["already_owned"] = True
+        library["reason"] = (
+            f"S{season:02d}E{episode:02d} already in library")
+        jellyfin_tvdb = (library.get("jellyfin_provider_ids") or {}).get("Tvdb")
+        if jellyfin_tvdb is not None and str(jellyfin_tvdb) != str(tvdb_id):
+            library["provider_id_mismatch"] = {
+                "expected_tvdb_id": tvdb_id,
+                "jellyfin_tvdb_id": jellyfin_tvdb,
+            }
+        return library
 
     def resolve_playback_episode(self, imdb_id, season, episode, title,
                                  tvdb_id, prefer=None, wait_seconds=60,
@@ -608,10 +657,9 @@ class Player:
     def play_episode(self, imdb_id, season, episode, title, tvdb_id,
                      wait_seconds=120, dry_run=False):
         """Start streaming one episode; request the series in Sonarr."""
-        if self.library.episode_has_file(tvdb_id, season, episode):
-            return {"already_owned": True, "title": title,
-                    "reason": f"S{season:02d}E{episode:02d} already in "
-                              "Sonarr — watch it in Shows"}
+        owned = self.owned_episode_result(title, season, episode, tvdb_id)
+        if owned is not None:
+            return owned
         tag = f"S{season:02d}E{episode:02d}"
         if self._race_enabled() and not dry_run:
             result = self._race_or_pick(
@@ -637,9 +685,9 @@ class Player:
     def play_movie(self, imdb_id, title, tmdb_id, wait_seconds=120,
                    dry_run=False):
         """Start streaming a movie; request it in Radarr."""
-        if self.library.is_movie_in_library(tmdb_id):
-            return {"already_owned": True, "title": title,
-                    "reason": "movie already in Radarr — watch it in Movies"}
+        owned = self.owned_movie_result(title, tmdb_id)
+        if owned is not None:
+            return owned
         if self._race_enabled() and not dry_run:
             result = self._race_or_pick(iter_movie_streams(imdb_id, title),
                                         title, wait_seconds)

@@ -82,7 +82,7 @@ class JellyfinClient:
         (/srv/media/Streamarr vs /media/Streamarr), and an exact match
         then never succeeds.
         """
-        params = {"Recursive": "true", "Fields": "Path"}
+        params = {"Recursive": "true", "Fields": "Path,ProviderIds"}
         if library_id:
             params["ParentId"] = library_id
         result = self._request("GET", "/Items", params=params)
@@ -90,12 +90,28 @@ class JellyfinClient:
         for item in items:
             if item.get("Path") == path:
                 return item
+        # Different mounts: match the last two path components
+        # (folder/file) when that is unambiguous. This finds a file
+        # Jellyfin misidentified under another title, by where it
+        # actually lives.
+        parts = [x for x in path.replace("\\", "/").split("/") if x]
+        if len(parts) >= 2:
+            suffix = "/".join(parts[-2:])
+            matches = [
+                item for item in items
+                if "/".join([x for x in (item.get("Path") or "")
+                             .replace("\\", "/").split("/") if x][-2:])
+                == suffix]
+            if len(matches) == 1:
+                return matches[0]
         if library_id:
-            name = path.replace("\\", "/").rsplit("/", 1)[-1]
-            for item in items:
-                other = (item.get("Path") or "").replace("\\", "/")
-                if name and other.rsplit("/", 1)[-1] == name:
-                    return item
+            name = parts[-1] if parts else ""
+            matches = [
+                item for item in items
+                if name and (item.get("Path") or "").replace("\\", "/")
+                .rsplit("/", 1)[-1] == name]
+            if len(matches) == 1:
+                return matches[0]
         return None
 
     def playback_info(self, item_id):

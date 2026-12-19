@@ -67,13 +67,18 @@ class TestPlayEpisode(unittest.TestCase):
         player = Player(downloader=MagicMock(), jellyfin=MagicMock(),
                         library=MagicMock())
         player.library.episode_has_file.return_value = False
+        player.library.episode_file.return_value = None
         return player
 
     def test_already_owned_short_circuits(self):
         player = self._player()
-        player.library.episode_has_file.return_value = True
+        player.library.episode_file.return_value = {
+            "path": "/data/Shows/Show/Season 1/ep.mkv"}
+        player.jellyfin.find_item_by_path.return_value = {
+            "Id": "ep1", "Name": "Show", "ProviderIds": {}}
         result = player.play_episode("tt1", 1, 1, "Show", 123)
         self.assertTrue(result["already_owned"])
+        self.assertEqual(result["jellyfin_item_id"], "ep1")
         player.downloader.add_magnet.assert_not_called()
 
     def test_dry_run_reuses_existing_torrent(self):

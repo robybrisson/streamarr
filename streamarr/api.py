@@ -316,8 +316,9 @@ class StreamarrAPI:
         except ApiError:
             store.update_job(self.db_path, job_id, status="failed")
             raise
-        status = "already_owned" if result.get("already_owned") else (
-            "streamable" if result.get("streamable") else "waiting")
+        status = "library" if result.get("source") == "library" else (
+            "already_owned" if result.get("already_owned") else (
+                "streamable" if result.get("streamable") else "waiting"))
         store.update_job(
             self.db_path, job_id, status=status,
             info_hash=result.get("info_hash"),
@@ -352,18 +353,16 @@ class StreamarrAPI:
         """Play one specific stream from the resolved list."""
         title = body["title"]
         if is_movie:
-            if self.player.library.is_movie_in_library(body["tmdb_id"]):
-                return {"already_owned": True, "title": title,
-                        "reason": "movie already in Radarr"}
+            owned = self.player.owned_movie_result(title, body["tmdb_id"])
+            if owned is not None:
+                return owned
             found = resolve_movie(body["imdb"], title)
         else:
-            if self.player.library.episode_has_file(
-                    body["tvdb_id"], int(body["season"]),
-                    int(body["episode"])):
-                return {"already_owned": True, "title": title,
-                        "reason": f"S{int(body['season']):02d}"
-                                  f"E{int(body['episode']):02d} already in "
-                                  "Sonarr"}
+            owned = self.player.owned_episode_result(
+                title, int(body["season"]), int(body["episode"]),
+                body["tvdb_id"])
+            if owned is not None:
+                return owned
             found = resolve_episode(body["imdb"], int(body["season"]),
                                     int(body["episode"]), title)
         stream = next((s for s in found
