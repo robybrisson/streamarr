@@ -18,10 +18,14 @@ garbage. Before serving a range, the server checks how much of the
 file qBittorrent has actually downloaded (per-file progress from the
 qBittorrent client, cached for a couple of seconds):
 
-- range starts at or past the downloaded frontier -> 503 "not ready
-  yet" (Retry-After: 2), so the player waits instead of showing zeros;
-- range straddles the frontier -> 206 truncated to the downloaded
-  bytes (real data only, never zeros);
+- range starts at or past the downloaded frontier -> the request
+  WAITS (long-poll) until those bytes arrive, then serves; only a
+  long timeout earns a 503. Players treat 503/short EOF as a fatal
+  error and kick playback out — holding the request open makes them
+  buffer instead, which is the correct behaviour for a slow download;
+- range straddles the frontier -> 206 with the FULL requested
+  Content-Length, streamed progressively, pausing at the frontier
+  until more bytes land (real data only, never zeros);
 - file fully downloaded, or not backed by a streamarr torrent -> served
   normally.
 
@@ -55,6 +59,11 @@ SERVED_SUBDIRS = ("incomplete", os.path.basename(
 # How long a request for a stream URL waits for its file to reappear
 # while qBittorrent moves a finished download to the save dir.
 MOVE_GRACE_SECONDS = 3.0
+# How long a range/whole-file request waits for undownloaded bytes
+# before giving up with 503. Long enough to ride out a slow swarm;
+# the player shows buffering meanwhile instead of erroring out.
+WAIT_TIMEOUT_SECONDS = 180.0
+WAIT_POLL_SECONDS = 0.5
 
 
 class DownloadChecker:
@@ -185,6 +194,56 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _frontier(self, rel):
+        checker = getattr(self.server, "checker", None)
+        return checker.frontier(rel) if checker is not None else None
+
+    def _wait_for(self, rel, pos, deadline):
+        """Wait until byte ``pos`` is downloaded.
+
+        Returns True when it is safe to read at ``pos`` (downloaded, or
+        the file is no longer gated — complete/moved/fail-open), False
+        on timeout."""
+        while True:
+            frontier = self._frontier(rel)
+            if frontier is None or frontier[0] > pos:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(min(getattr(self.server, "wait_poll",
+                                   WAIT_POLL_SECONDS),
+                           max(0.0, deadline - time.monotonic())))
+
+    def _stream(self, path, rel, start, end, deadline):
+        """Write bytes start..end, following the download frontier.
+
+        Pauses at the frontier instead of truncating: the declared
+        Content-Length is honoured in full as bytes arrive. Returns
+        False if the wait timed out mid-stream (connection then just
+        closes short — only after WAIT_TIMEOUT_SECONDS of no data)."""
+        pos = start
+        with open(path, "rb") as f:
+            while pos <= end:
+                frontier = self._frontier(rel)
+                if frontier is not None and pos >= frontier[0]:
+                    if not self._wait_for(rel, pos, deadline):
+                        return False
+                    frontier = self._frontier(rel)
+                avail_end = end
+                if frontier is not None:
+                    avail_end = min(end, frontier[0] - 1)
+                f.seek(pos)
+                chunk = f.read(min(1024 * 256, avail_end - pos + 1))
+                if not chunk:
+                    # File shrank/moved under us; re-check frontier.
+                    if not self._wait_for(rel, pos, deadline):
+                        return False
+                    continue
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                pos += len(chunk)
+        return True
+
     def list_directory(self, path):
         """No folder listings, ever."""
         self.send_error(404, "Not found")
@@ -255,7 +314,14 @@ class Handler(SimpleHTTPRequestHandler):
             time.sleep(0.25)
 
     def send_head(self):
-        # SimpleHTTPRequestHandler in py3.9+ does not do Range; implement it.
+        try:
+            return self._send_head()
+        except (BrokenPipeError, ConnectionResetError):
+            # Player seeked away / stopped: normal, not an error.
+            self.close_connection = True
+            return None
+
+    def _send_head(self):
         rel = self._relative_request_path()
         path = self._served_file(rel) if rel else None
         if path is None:
@@ -263,13 +329,9 @@ class Handler(SimpleHTTPRequestHandler):
             return None
         size = os.path.getsize(path)
         ctype = self.guess_type(path)
-        # Downloaded-range gate: never serve bytes qBittorrent has not
-        # actually written yet (pre-allocated sparse file reads as zeros).
-        checker = getattr(self.server, "checker", None)
-        frontier = None
-        if checker is not None:
-            rel = os.path.relpath(path, os.path.realpath(self.directory))
-            frontier = checker.frontier(rel)
+        rel = os.path.relpath(path, os.path.realpath(self.directory))
+        deadline = time.monotonic() + getattr(
+            self.server, "wait_timeout", WAIT_TIMEOUT_SECONDS)
         range_hdr = self.headers.get("Range")
         if range_hdr:
             try:
@@ -283,13 +345,12 @@ class Handler(SimpleHTTPRequestHandler):
                     self.send_header("Content-Range", f"bytes */{size}")
                     self.end_headers()
                     return None
-                if frontier is not None:
-                    downloaded, _total = frontier
-                    if start >= downloaded:
-                        self._not_ready(downloaded)
-                        return None
-                    # Serve only the downloaded prefix — real data.
-                    end = min(end, downloaded - 1)
+                # Seek past the frontier: hold the request open until
+                # the bytes land so the player buffers, not errors.
+                if not self._wait_for(rel, start, deadline):
+                    frontier = self._frontier(rel)
+                    self._not_ready(frontier[0] if frontier else 0)
+                    return None
                 length = end - start + 1
                 self.send_response(206)
                 self.send_header("Content-Type", ctype)
@@ -297,34 +358,23 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(length))
                 self.send_header("Accept-Ranges", "bytes")
                 self.end_headers()
-                with open(path, "rb") as f:
-                    f.seek(start)
-                    remaining = length
-                    while remaining > 0:
-                        chunk = f.read(min(1024 * 256, remaining))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        remaining -= len(chunk)
+                self._stream(path, rel, start, end, deadline)
                 return None
             except ValueError:
                 pass
-        if frontier is not None and frontier[0] < size:
-            # A whole-file read of a partial download would return the
-            # full pre-allocated size, zeros included — refuse it.
-            self._not_ready(frontier[0])
+        # Whole-file read: same follow-the-frontier streaming, full
+        # Content-Length, pausing instead of serving zeros or 503.
+        if not self._wait_for(rel, 0, deadline):
+            frontier = self._frontier(rel)
+            self._not_ready(frontier[0] if frontier else 0)
             return None
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(size))
         self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
-        with open(path, "rb") as f:
-            while True:
-                chunk = f.read(1024 * 256)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
+        if size:
+            self._stream(path, rel, 0, size - 1, deadline)
         return None
 
 

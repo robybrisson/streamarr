@@ -1,9 +1,10 @@
 """Tests: range server never serves bytes qBittorrent hasn't downloaded.
 
 The download file is pre-allocated (sparse), so a plain range read
-past the downloaded frontier returns zeros. The server must answer
-503 for ranges starting past the frontier and truncate ranges that
-straddle it, instead of serving zeros.
+past the downloaded frontier returns zeros. The server must WAIT for
+undownloaded bytes (player buffers) and stream the full requested
+length following the frontier, instead of serving zeros, truncating,
+or 503ing — players treat those as fatal and kick playback out.
 """
 
 import http.client
@@ -133,6 +134,9 @@ class RangeServerTestCase(unittest.TestCase):
         server = ThreadingHTTPServer(("127.0.0.1", 0),
                                      make_handler(self.tmpdir))
         server.checker = FakeChecker(mapping)
+        server.wait_timeout = 5.0
+        server.wait_poll = 0.05
+        self.mapping = mapping
         server.secret = secret
         server.allow_legacy = allow_legacy
         self.server = server
@@ -162,26 +166,44 @@ class RangeServerTestCase(unittest.TestCase):
         self.assertEqual(headers["Content-Range"], "bytes 0-99/1000")
         self.assertEqual(body, b"A" * 100)
 
-    def test_range_past_frontier_is_503(self):
+    def test_range_past_frontier_waits_then_serves(self):
         self._serve({self.FILE: (400, 1000)})
+        threading.Timer(0.3, lambda: self.mapping.update(
+            {self.FILE: (1000, 1000)})).start()
+        status, headers, body = self._request(
+            "/" + self.FILE, {"Range": "bytes=500-599"})
+        self.assertEqual(status, 206)
+        self.assertEqual(headers["Content-Range"], "bytes 500-599/1000")
+        self.assertEqual(body, b"A" * 100)
+
+    def test_range_past_frontier_times_out_503(self):
+        self._serve({self.FILE: (400, 1000)})
+        self.server.wait_timeout = 0.4
         status, headers, body = self._request(
             "/" + self.FILE, {"Range": "bytes=500-599"})
         self.assertEqual(status, 503)
         self.assertEqual(headers["Retry-After"], "2")
         self.assertEqual(headers["X-Streamarr-Buffered-Bytes"], "400")
 
-    def test_range_straddling_frontier_is_truncated(self):
+    def test_range_straddling_frontier_streams_full_length(self):
         self._serve({self.FILE: (400, 1000)})
+        threading.Timer(0.3, lambda: self.mapping.update(
+            {self.FILE: (1000, 1000)})).start()
         status, headers, body = self._request(
             "/" + self.FILE, {"Range": "bytes=300-599"})
         self.assertEqual(status, 206)
-        self.assertEqual(headers["Content-Range"], "bytes 300-399/1000")
-        self.assertEqual(body, b"A" * 100)
+        self.assertEqual(headers["Content-Range"], "bytes 300-599/1000")
+        self.assertEqual(headers["Content-Length"], "300")
+        self.assertEqual(body, b"A" * 300)
 
-    def test_whole_file_read_of_partial_is_503(self):
+    def test_whole_file_read_of_partial_streams_full(self):
         self._serve({self.FILE: (400, 1000)})
-        status, _, _ = self._request("/" + self.FILE)
-        self.assertEqual(status, 503)
+        threading.Timer(0.3, lambda: self.mapping.update(
+            {self.FILE: None})).start()
+        status, headers, body = self._request("/" + self.FILE)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Length"], "1000")
+        self.assertEqual(body, b"A" * 1000)
 
     def test_unbacked_file_serves_normally(self):
         self._serve({})
