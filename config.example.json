@@ -18,6 +18,11 @@
   "prowlarr_url": "http://192.168.1.100:9696",
   "qbittorrent_credentials": "/home/YOU/media-stack/credentials.json",
   "qbittorrent_password": null,
+  "qbittorrent_preferences": {
+    "connection_speed": 100,
+    "max_connec": 2000,
+    "max_connec_per_torrent": 200
+  },
   "qbittorrent_url": "http://localhost:8080",
   "qbittorrent_username": null,
   "radarr_api_key": null,

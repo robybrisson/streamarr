@@ -58,6 +58,18 @@ DEFAULTS = {
     # directly instead of reading the credentials file above.
     "qbittorrent_username": None,
     "qbittorrent_password": None,
+    # qBittorrent settings Streamarr applies when it starts (only the
+    # ones that differ, so a change you make by hand to another setting
+    # is left alone). A race opens many torrents at once, and each needs
+    # its peers fast: connection_speed is how many new peer connections
+    # qBittorrent opens per second (its own default, 30, is slow to
+    # ramp a well-seeded release), max_connec / max_connec_per_torrent
+    # are the connection caps. Set to {} to leave qBittorrent alone.
+    "qbittorrent_preferences": {
+        "connection_speed": 100,
+        "max_connec": 2000,
+        "max_connec_per_torrent": 200,
+    },
     "api_host": "0.0.0.0",
     "api_port": 8902,
     # Sign in with Jellyfin: requests must carry a valid Jellyfin
