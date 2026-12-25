@@ -1,356 +1,237 @@
 # AGENTS.md — Streamarr
 
-This file is for AI coding and installation agents (Claude Code, Codex,
-Gemini CLI, and similar tools) working with this repository or helping a
-user install Streamarr.
+Rules for AI coding/review agents (including Greptile) and for agents
+helping a user install Streamarr. Read this file, `README.md`,
+`config.example.json`, and [`docs/ecosystem.md`](docs/ecosystem.md)
+before changing code or a live installation.
 
-Read this file, `README.md`, `config.example.json`, and
-[`docs/ecosystem.md`](docs/ecosystem.md) before changing code or a live
-installation. The ecosystem guide covers the surrounding Jellyfin,
-Sonarr, Radarr, Prowlarr, Seerr, and qBittorrent configuration that makes
-streaming and library downloads work reliably.
+## What this is
 
-## What Streamarr is
+Streamarr is a standard-library-only Python 3.10+ stream-resolution
+service for the Streamfin TV client and Jellyfin. It searches the
+user's own configured indexers (Prowlarr and/or Torznab; it ships no
+sources), starts a torrent-backed stream in qBittorrent, writes a
+Jellyfin `.strm` entry pointing at its range server, and adds the
+title to Sonarr/Radarr (monitored) so a normal library copy follows.
+A browser picker is included. Streamfin and Jellyfin are separate
+projects; this repo is only the backend and picker.
 
-Streamarr is a small, standard-library-only Python backend that lets a
-user:
+Streamarr does not transcode. It serves the growing file's bytes over
+HTTP ranges; Jellyfin decides direct play / direct stream / transcode
+for the `.strm` item.
 
-1. Find a movie or episode.
-2. Start playing a torrent-backed stream almost immediately.
-3. Continue downloading that stream in qBittorrent.
-4. Add the title to Sonarr or Radarr so a normal library copy is
-   acquired and monitored for the future.
-
-The usual TV front end is a Moonfin fork running against Jellyfin. A
-small browser picker is also included for desktop and phone use. The
-Moonfin fork is a separate project; this repository contains the
-Streamarr backend and picker.
-
-Streamarr deliberately separates two quality tracks:
+Two quality tracks are deliberately separate and must stay separate:
 
 - **Stream quality:** what can start playing now.
-- **Library quality:** what Sonarr or Radarr should eventually keep.
+- **Library quality:** what Sonarr/Radarr eventually keep.
 
-A fast, lower-quality stream must not prevent a better library copy from
-being acquired later.
+A fast, lower-quality stream must never block a better library copy.
 
 ## Architecture
 
 ```text
-Moonfin / browser picker
+Streamfin / browser picker
           |
           v
-Streamarr API (default port 8902)
+Streamarr API + picker + /setup   (default port 8902)
           |
-          +--> Resolver
-          |      the user's indexers: Prowlarr and/or Torznab
-          |      merge, deduplicate by infohash, reject junk, rank
-          |
-          +--> qBittorrent
-          |      dedicated category, sequential download
-          |
-          +--> Range server (default port 8901)
-          |      serves the growing media file over HTTP ranges
-          |
-          +--> Jellyfin
-          |      .strm entry points at the range server
-          |
-          +--> Sonarr / Radarr
-                 add and monitor the title for the library
+          +--> Resolver: Prowlarr/Torznab, merge, dedupe by
+          |    infohash, reject junk, rank by quality + live seeders
+          +--> qBittorrent: dedicated category, sequential download,
+          |    selected file boosted in multi-file torrents
+          +--> Range server       (default port 8901)
+          |    serves the growing file; Jellyfin .strm points here
+          +--> Jellyfin: .strm library, session-token validation
+          +--> Sonarr / Radarr: add + monitor for the library
 ```
 
-Important behavior:
-
-- The resolver merges sources, deduplicates by infohash, rejects
-  CAM/TS/screener and adult releases, and ranks usable streams. The
-  automatic choice favors the best quality among streams with enough
-  live seeders, then seeder count.
-- Playback readiness is judged from the selected media file, not the
-  whole torrent. This matters for season packs.
-- qBittorrent downloads sequentially. In a multi-file torrent, the
-  selected file is boosted to maximum file priority.
-- The range server knows how much of the file has actually downloaded.
-  Requests beyond that frontier wait or receive `503 + Retry-After`
-  rather than zeros from a sparse file.
-- qBittorrent does not expose a per-piece priority API. A far seek may
-  therefore have to wait for sequential downloading to catch up.
-- Playing a title also adds it to Sonarr or Radarr, monitored, without
-  forcing an immediate library search.
-- For episodes, the library file is preferred when Sonarr already has
-  it. Otherwise Streamarr resolves a stream. The next episode prefers
-  the same release group and quality and can be prefetched.
-
-## Repository layout
+Ports are defaults from config (`api_port`, `range_port`), not
+constants to hard-code elsewhere. Use generic placeholders in docs and
+examples (`<server>`, `/srv/media`, `/home/YOU`).
 
 | Path | Purpose |
 | --- | --- |
-| `streamarr/api.py` | Picker web UI and JSON API |
-| `streamarr/service.py` | Main play/resolve/prefetch orchestration |
-| `streamarr/indexers.py` | Prowlarr and Torznab indexer search (no built-in sources) |
-| `streamarr/resolver.py` | Merging, filtering, and ranking indexer results |
-| `streamarr/downloader.py` | qBittorrent client |
+| `streamarr/api.py` | Picker UI, JSON API, Jellyfin session-token auth |
+| `streamarr/service.py` | Play/resolve/prefetch/seek orchestration |
+| `streamarr/indexers.py`, `resolver.py` | Indexer search; merge/filter/rank |
+| `streamarr/downloader.py` | qBittorrent client, buffer math |
+| `streamarr/race.py`, `qos.py` | Candidate racing; bandwidth sharing |
 | `streamarr/range_server.py` | Downloaded-range-aware HTTP media server |
-| `streamarr/strm.py` | Jellyfin `.strm` file and stream URL generation |
-| `streamarr/jellyfin.py` | Jellyfin API client |
-| `streamarr/library.py` | Sonarr and Radarr integration |
-| `streamarr/config.py` | Config file, environment, and default resolution |
+| `streamarr/strm.py` | `.strm` files and stream URLs |
+| `streamarr/jellyfin.py` | Jellyfin API client, token sign-in/lookup |
+| `streamarr/library.py` | Sonarr/Radarr integration |
+| `streamarr/config.py` | Config file / `STREAMARR_*` env / defaults |
+| `streamarr/firstrun.py`, `run.py` | First-run `/setup`; launcher |
 | `streamarr/store.py` | SQLite job store |
-| `streamarr/firstrun.py` | First-run web setup: discover, test, save config, speed tuning |
-| `streamarr/run.py` | Launcher: API + range server, restarts both after setup saves |
-| `streamarr/static/setup.html` | Setup page (`/setup`) |
-| `Dockerfile`, `docker-compose.example.yml` | Container image and example stack |
-| `streamarr/static/picker.html` | Browser picker |
-| `config.example.json` | Safe example configuration with placeholder values |
-| `packaging/systemd/` | Example systemd units |
-| `docs/ecosystem.md` | Surrounding-service setup and operations guide |
-| `tests/` | Standard-library `unittest` suite |
+| `tests/` | Stdlib `unittest` suite, network mocked |
+| `Dockerfile`, `docker-compose.example.yml`, `.github/workflows/docker.yml` | Image, example stack, CI/publish |
 
-## Installation workflow for an agent
+## Never regress these customs
 
-### 1. Inspect before changing anything
+### Public repo hygiene and secrets
 
-Determine what the user already runs and where:
+- This is a public repo. Never commit private data: real LAN/public
+  IPs, hostnames, usernames, private filesystem paths, library titles
+  from a real install, `config.json`, credentials files, databases,
+  logs, downloaded media, `.strm` output, or bytecode. Examples stay
+  generic placeholders.
+- Never log, print, return in an API response, or paste into chat,
+  issues, commits, or docs any API key, password, session token,
+  `api_token`, `range_secret`, cookie, or private config value.
+  Errors must name the failing service/field, not echo the secret.
+- `range_secret` travels as the first URL path segment, so a full
+  range-server URL or request line is itself a secret: never log it
+  unredacted.
+- Secrets come from the private config file, `STREAMARR_*`
+  environment, or the owning app's own config/database read at
+  runtime. Never ask a user to paste one into a public place.
 
-- Jellyfin
-- Sonarr
-- Radarr
-- qBittorrent with its Web UI enabled
-- Prowlarr (or Torznab endpoints such as Jackett): Streamarr has no
-  built-in sources and searches only the indexers configured there
-- Seerr and the Moonfin Server plugin, if the Moonfin TV front end is
-  wanted
-- Python 3.10 or newer
+### Auth
 
-Do not assume a particular machine topology. A single computer running
-everything is fully supported. Services may also be split across
-containers, virtual machines, or multiple hosts. Storage may be local
-disks, a NAS, or a network mount; none is required.
+- `jellyfin_auth` is on by default. Except `GET /api/health`,
+  `GET /` (picker page), and `POST /api/login`, API requests need a
+  valid Jellyfin session token (validated against Jellyfin
+  `/Users/Me`; cached only as a SHA-256 digest, briefly) or the
+  optional `api_token` (`X-Streamarr-Token`, constant-time compare).
+  Do not widen the open-path list or fail open when Jellyfin is down:
+  unreachable Jellyfin is a 503, a rejected token is a 401.
+- Distinguish the two Jellyfin credentials: a user's session token may
+  arrive via `X-Emby-Token` / `X-MediaBrowser-Token` /
+  `Authorization: MediaBrowser ... Token="..."`, but Streamarr's own
+  Jellyfin API key is sent as `Authorization: MediaBrowser` (Jellyfin
+  12 dropped legacy `X-Emby-Token` for API keys). Reject tokens that
+  could break out of the header value.
+- CORS is off unless an origin is listed in `cors_origins`. `/setup`
+  changes after first run require a Jellyfin administrator or the
+  `api_token`.
+- Streamarr never stores a Jellyfin password; the picker login passes
+  it to Jellyfin and returns Jellyfin's own session token.
 
-What matters is path consistency: qBittorrent, Sonarr, Radarr, Jellyfin,
-and Streamarr must be able to reach the same underlying folders, using
-whatever path each process or container sees for those folders.
+### Range-server correctness
 
-### 2. Ask the user for installation-specific values
+- Never serve sparse-file zeros as media, and never truncate a
+  declared `Content-Length` to the downloaded frontier. A range at or
+  past the frontier waits (player buffers); a straddling range is
+  `206` with the full requested length, streamed progressively and
+  pausing at the frontier. Only after the long wait timeout may it
+  answer `503` + `Retry-After` — players treat an early 503 or short
+  EOF as fatal and kick playback out.
+- The frontier is the contiguous downloaded prefix of the selected
+  file (piece map), not torrent/file progress percent, which can
+  overstate a sequential download with holes. Readiness is judged
+  per selected file, never per torrent — season packs depend on it.
+- Serve only regular files under the allowed subfolders of
+  `downloads_root` (`incomplete/` and the stream save dir), after
+  symlink resolution. No directory listings, no `..`/separator escape.
+  A finished download may move `incomplete/` -> save dir mid-playback;
+  keep the cross-folder lookup and move grace.
+- With `range_secret` set, unprefixed URLs are served only while
+  `allow_legacy_paths` is on (old `.strm` files). If qBittorrent is
+  unreachable the frontier check fails open (serve normally) rather
+  than breaking working playback; only the `streamarr` qBittorrent
+  category is frontier-gated.
 
-Ask only for values that cannot be discovered safely from the existing
-installation. Typical values are:
+### Resolution and library behavior
 
-- Jellyfin, Sonarr, Radarr, Prowlarr, and qBittorrent base URLs, and
-  the path to Prowlarr's `config.xml` (or its API key).
-- The address clients should use to reach Streamarr's API and range
-  server. On a LAN this is commonly the server's reserved LAN address,
-  for example `192.168.1.100`.
-- Where Streamarr should write `.strm` files, as seen by the Streamarr
-  process.
-- Which Jellyfin library contains those `.strm` files.
-- Generate a `range_secret` for them (a random string; never echo it
-  back in logs or summaries). The API needs no token setup: by default
-  it accepts the Jellyfin sign-in the TV apps already have
-  (`jellyfin_auth`). Generate an `api_token` only if the user wants to
-  call the API from scripts.
-- Where qBittorrent saves stream downloads, as seen by qBittorrent.
-- The same download folder as seen by the Streamarr range-server
-  process.
-- Sonarr and Radarr root folders, as seen by Sonarr and Radarr.
-- The Sonarr quality-profile ID to use for new series. Do not assume
-  profile `8` exists on another installation; inspect Sonarr or ask.
-- How credentials will be supplied:
-  - direct API keys in Streamarr's private config or environment;
-  - paths to Sonarr/Radarr `config.xml` files;
-  - a path to Jellyfin's database and the API-key row name; or
-  - a private qBittorrent credentials file, or direct qBittorrent
-    username/password values.
+- No built-in indexer sources. Merge configured sources, dedupe by
+  infohash, and always reject CAM/TS/screener/workprint and adult
+  releases — never relax junk filters to force a result; use the next
+  ranked candidate or report failure.
+- Episodes match the exact episode (season packs: identify and boost
+  the requested episode file). Rank by realistic availability (live
+  seeders), not stale indexer claims. The full ranked list is
+  returned, not only the auto-pick.
+- An episode/movie already in the library plays from the owned file;
+  `already_owned` is a playable result, not a dead end. Next-episode
+  continuity prefers the same release group/quality and may prefetch.
+- Playing adds the title to Sonarr/Radarr monitored, without forcing
+  an immediate library search. Do not assume a Sonarr quality-profile
+  ID exists on another install; it is config.
+- Cleanup is category-guarded: only torrents in the `streamarr`
+  qBittorrent category that this flow added may be deleted (with
+  files). Never touch the user's other torrents, library files, or a
+  race candidate another play holds.
+- Path settings are per-process perspectives (`streamarr_savepath` as
+  qBittorrent sees it, `downloads_root` as the range server sees it,
+  root folders as Sonarr/Radarr see them, `.strm` dir as Streamarr
+  writes and Jellyfin scans). They may legitimately differ across
+  containers/mounts; do not "simplify" them into one path.
 
-Never ask the user to paste secrets into a public issue, commit, log, or
-shared document. Prefer an existing private config file or the user's
-normal secret-management method.
+## Review focus (Greptile and humans)
 
-### 3. Create the private configuration
+Prioritize bugs, regressions, and security over style. In particular
+flag:
 
-For a Docker install, prefer the setup page: start the container and
-open `http://<server>:8902/setup`, which discovers, tests and writes
-the config. The manual route below still works.
+- Auth bypass or widening: open paths, setup access, CORS, token
+  parsing/caching, fail-open on Jellyfin errors, secret leakage via
+  logs, errors, responses, URLs, or test fixtures.
+- Range math: off-by-one at the frontier, `Content-Range` /
+  `Content-Length` mismatch, 416 handling, suffix/open-ended ranges,
+  whole-file reads, seek-past-frontier, file moving/shrinking
+  mid-stream, broken-pipe handling.
+- Path traversal / symlink escape, serving outside the allowed
+  subfolders, `.strm` filename sanitization, URL encoding per segment.
+- Resolver regressions: junk filters, episode/season-pack matching,
+  title matching, dedupe, ranking, indexer response parsing, a failed
+  source taking down the whole search.
+- Concurrency: async play jobs, candidate racing/cleanup, shared
+  caches and locks, request threads held while buffering
+  (`wait_seconds` stays clamped), restart-mid-job state.
+- Config precedence (env > config file > defaults), first-run setup
+  preserving unknown keys, and any change that assumes one machine
+  topology, one mount layout, or a specific profile/category ID.
+- Destructive actions without the category/ownership guard above.
+- Missing or weakened tests for any behavior change, especially auth,
+  range, and resolver changes.
 
-From the repository root:
+## Development and tests
 
-```sh
-cp config.example.json config.json
-```
-
-Edit `config.json` with the user's values. It is gitignored and must
-never be committed.
-
-Configuration precedence is:
-
-1. `STREAMARR_<KEY>` environment variables.
-2. The selected JSON config file.
-3. Built-in example defaults.
-
-The config file is searched in this order:
-
-1. `STREAMARR_CONFIG`, if it points to an existing file.
-2. `config.json` in the working directory.
-3. `config.json` in the repository root.
-4. `~/.config/streamarr/config.json`.
-
-Pay particular attention to path mapping:
-
-| Setting | Path perspective |
-| --- | --- |
-| `streamarr_savepath` | Save path as qBittorrent sees it |
-| `downloads_root` | Same download area as the range server sees it |
-| `streamarr_library_dir` | `.strm` folder as Streamarr sees it; Jellyfin must scan the same folder |
-| `sonarr_root_folder` | TV root as Sonarr sees it |
-| `radarr_root_folder` | Movie root as Radarr sees it |
-| `jellyfin_db` | Jellyfin database as Streamarr sees it, if DB key lookup is used |
-| `sonarr_config`, `radarr_config` | App config files as Streamarr sees them, if file key lookup is used |
-
-These paths may be identical on a single-box, non-container install.
-They may differ when containers or network mounts are involved. Verify
-the mapping with a harmless test file or API response before declaring
-the installation complete.
-
-### 4. Prepare the surrounding services
-
-Follow [`docs/ecosystem.md`](docs/ecosystem.md). At minimum:
-
-- Create a Jellyfin library for Streamarr `.strm` entries.
-- Configure a dedicated qBittorrent category and save path for streams.
-- Enable sequential downloading for Streamarr torrents.
-- Confirm Sonarr and Radarr root folders and quality profiles.
-- Confirm Prowlarr indexers work if Prowlarr is part of the setup.
-- If using Moonfin, install the Moonfin Server plugin in Jellyfin,
-  connect Seerr, and point the Moonfin fork at the Streamarr API.
-
-Do not silently replace a user's existing quality profiles, root
-folders, download categories, or indexer setup. Explain proposed
-changes and get approval when they could affect an existing library.
-
-### 5. Run the tests
+- Standard library only; add no dependency without the maintainer's
+  explicit approval. Python 3.10+.
+- Add or update tests for behavior changes. Mock Jellyfin, Sonarr,
+  Radarr, qBittorrent, Prowlarr/Torznab, and torrent sources; tests
+  must not download media or modify a live library.
+- Run the full suite before pushing (this is also the CI test step):
 
 ```sh
 python3 -m unittest discover -s tests
 ```
 
-The tests mock network services. They should not download media or
-modify a live library.
+- Inspect `git status` and stage only intended files. Keep examples
+  and fixtures generic (see hygiene rules above).
 
-### 6. Start Streamarr
+## Installing for a user
 
-For a first run, from the repository root:
+Inspect what already runs (Jellyfin, Sonarr, Radarr, qBittorrent Web
+UI, Prowlarr/Torznab, Seerr + Moonfin Server plugin (Moonbase) for the TV front end);
+do not assume topology — single box, containers, NAS, and split hosts
+are supported if every process reaches the same folders under its own
+path view. Prefer Docker + `http://<server>:8902/setup`; manually,
+`cp config.example.json config.json` (gitignored, holds secrets) and
+edit. Ask only for values that cannot be discovered safely, generate
+`range_secret` without echoing it, and follow `docs/ecosystem.md` for
+surrounding services without silently replacing a user's profiles,
+root folders, categories, or indexers. Verify: `/api/health` returns
+`{"status":"ok"}`, picker search/dry-run ranks streams, and (with
+approval) a test play reaches qBittorrent, Jellyfin, and
+Sonarr/Radarr. Never expose 8901/8902 to the internet. Restarting the
+API is safe; restarting the range server interrupts playback — check
+first if anyone may be watching.
 
-```sh
-python3 -m streamarr.api
-python3 -m streamarr.range_server
-```
+## Merge, push, and deploy rules
 
-Run them in separate terminals or under the user's preferred process
-manager. Example systemd units are in `packaging/systemd/`; edit their
-paths and user settings before installing them.
-
-Default ports:
-
-- API and picker: `8902`
-- Range server: `8901`
-
-The API service is generally safe to restart. Restarting the range
-server interrupts anything currently streaming through it, so check
-with the user before restarting it during playback.
-
-### 7. Verify the installation
-
-At minimum:
-
-```sh
-curl http://192.168.1.100:8902/api/health
-```
-
-Expected response:
-
-```json
-{"status":"ok"}
-```
-
-Replace the example address with the user's Streamarr address. Then:
-
-1. Open the picker at `http://<streamarr-address>:8902/`.
-2. Search for a title.
-3. Use dry-run mode if available before starting a real download.
-4. Confirm the ranked stream list contains quality, size, seeders, and
-   source information.
-5. With the user's approval, play a test title.
-6. Confirm qBittorrent receives the torrent in the Streamarr category.
-7. Confirm Jellyfin sees the `.strm` entry.
-8. Confirm Sonarr or Radarr adds and monitors the title.
-9. Confirm the TV or browser client can reach both Streamarr ports.
-
-Do not claim success from process startup alone. Verify the health
-endpoint and, where practical, the user-visible playback path.
-
-## API summary
-
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /api/health` | Health check; returns `{"status":"ok"}` |
-| `POST /api/login` | Jellyfin username/password to session token (picker) |
-| `GET /api/search?q=<title>` | Search Sonarr series and Radarr movies |
-| `GET /api/episodes?tvdb_id=<id>` | List episodes and file/monitored state |
-| `GET /api/streams?...` | Ranked streams and automatic pick |
-| `POST /api/play` | Start playing a movie or episode (`async` returns at once) |
-| `GET /api/resolve?...` | Decide library file versus stream |
-| `POST /api/prefetch` | Buffer a likely next episode |
-| `POST /api/seek` | Re-point download priority after a seek |
-| `GET /api/status?job_id=<id>` | Job state (`buffering`/`ready`/`failed`) and qBittorrent status |
-| `GET /api/jobs` | List jobs |
-
-See `README.md` for request parameters. API responses must never expose
-API keys, passwords, tokens, or private config values.
-
-## Development rules
-
-- Keep the backend standard-library-only unless the user explicitly
-  approves a dependency.
-- Add or update tests for behavior changes.
-- Mock Jellyfin, Sonarr, Radarr, qBittorrent, Prowlarr, and public
-  torrent sources in tests.
-- Preserve the separation between stream quality and library quality.
-- Preserve junk-release filtering. CAM, TS, screener, workprint, and
-  adult releases must not become playable candidates.
-- Rank by realistic availability, especially live seeders, rather than
-  trusting stale indexer claims.
-- Judge stream readiness by the selected file, not total torrent
-  progress.
-- Keep the range server honest about downloaded bytes; never serve
-  sparse-file zeros as media.
-- Treat season packs carefully: identify the requested episode file
-  and boost that file in qBittorrent.
-- Keep config examples generic. Use placeholders such as
-  `192.168.1.100`, `/srv/media`, and `/home/YOU`.
-- Do not commit `config.json`, credentials files, databases, downloaded
-  media, `.strm` output, logs, or Python bytecode.
-
-## Safety rails
-
-- Never commit or publish `config.json` or any credentials file.
-- Never print API keys, passwords, tokens, cookies, or private config
-  contents in chat, logs, commits, issues, or documentation.
-- Never put a user's real LAN addresses, hostnames, usernames, or
-  private filesystem paths into committed code, tests, examples, or
-  docs.
-- Inspect `git status` before committing. Stage only intended files.
-- Ask before destructive actions, including deleting torrents or media,
-  replacing quality profiles, rewriting history, force-pushing, or
-  changing router/firewall rules.
-- Ask before restarting the range server if someone may be watching.
-- Verify `/api/health` after installation or service changes.
-- If a stream is dead, use the next ranked candidate or report the
-  failure; do not lower the junk-release filters to force a result.
-- If Sonarr or Radarr rejects releases, inspect the stated rejection
-  reasons before changing profiles or size limits.
-
-## Useful references
-
-- [`README.md`](README.md) — user-facing install and API documentation
-- [`docs/ecosystem.md`](docs/ecosystem.md) — Jellyfin, Sonarr, Radarr,
-  Prowlarr, Seerr, qBittorrent, networking, and troubleshooting
-- [`config.example.json`](config.example.json) — configuration template
+- Standing permission to push/merge/upload is ambiguous (maintainer
+  notes 2026-12-19 and 2026-12-23): ask the maintainer before routine
+  pushing, merging, or uploading. Authorization for one change or PR
+  is not standing authorization for the next. Unknown dirty changes
+  are reported, never pushed blindly.
+- Merging to `master` (or pushing a `v*` tag) publishes the Docker
+  image to GHCR via `.github/workflows/docker.yml`; pull requests only
+  build, they do not publish. Treat a master merge as a release: it
+  needs the maintainer's word, and publishing needs working GitHub
+  auth — do not work around missing auth.
+- No force-push or history rewrite without explicit approval. Ask
+  before destructive actions (deleting torrents/media, replacing
+  quality profiles, router/firewall changes).
+- Deploy/restart a live install only as the maintainer directs, and
+  verify `/api/health` afterwards.
