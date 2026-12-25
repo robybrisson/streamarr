@@ -203,7 +203,7 @@ python3 -m unittest discover -s tests
 ## Installing for a user
 
 Inspect what already runs (Jellyfin, Sonarr, Radarr, qBittorrent Web
-UI, Prowlarr/Torznab, Seerr + Streamfin plugin for the TV front end);
+UI, Prowlarr/Torznab, Seerr + Moonfin Server plugin (Moonbase) for the TV front end);
 do not assume topology — single box, containers, NAS, and split hosts
 are supported if every process reaches the same folders under its own
 path view. Prefer Docker + `http://<server>:8902/setup`; manually,
