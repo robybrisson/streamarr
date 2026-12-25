@@ -119,7 +119,12 @@ class DownloadChecker:
 
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *a):
-        sys.stderr.write("%s - %s\n" % (self.address_string(), a[0] % a[1:]))
+        message = a[0] % a[1:]
+        secret = config.get("range_secret")
+        if secret:
+            # Request lines carry /<range_secret>/... — never log it.
+            message = message.replace(str(secret), "<redacted>")
+        sys.stderr.write("%s - %s\n" % (self.address_string(), message))
 
     def _not_ready(self, downloaded):
         """503: the requested bytes are not downloaded yet."""

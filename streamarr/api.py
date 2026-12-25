@@ -948,8 +948,9 @@ def tune_qbittorrent(client=None):
         print(f"qBittorrent: settings not applied: {exc}", flush=True)
         return {}
     if changes:
-        print("qBittorrent: set " + ", ".join(
-            f"{key}={value}" for key, value in sorted(changes.items())),
+        # Keys only: preference values can be secrets (WebUI/proxy
+        # credentials), so never print them.
+        print("qBittorrent: set " + ", ".join(sorted(changes)),
             flush=True)
     return changes
 

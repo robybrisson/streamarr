@@ -7,6 +7,8 @@ straddle it, instead of serving zeros.
 """
 
 import http.client
+import io
+from contextlib import redirect_stderr
 import os
 import tempfile
 import threading
@@ -14,7 +16,9 @@ import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import MagicMock
 
+from streamarr import config
 from streamarr.downloader import QBittorrentError
+from streamarr.range_server import Handler
 from streamarr.range_server import DownloadChecker, make_handler
 
 HASH = "aabbcc" * 6 + "aabb"
@@ -44,6 +48,23 @@ class FakeClient:
             {"name": "Show.S01E02.mkv", "size": 1000, "progress": 1.0,
              "index": 1},
         ]
+
+
+class TestLogRedaction(unittest.TestCase):
+    def tearDown(self):
+        config.reset()
+
+    def test_range_secret_never_logged(self):
+        config.reset(); config.load()
+        config._CACHE["range_secret"] = "s3cr3t-segment"
+        handler = Handler.__new__(Handler)
+        handler.address_string = lambda: "127.0.0.1"
+        err = io.StringIO()
+        with redirect_stderr(err):
+            handler.log_message(
+                '"GET /s3cr3t-segment/incomplete/x.mkv HTTP/1.1" 206 -')
+        self.assertNotIn("s3cr3t-segment", err.getvalue())
+        self.assertIn("<redacted>", err.getvalue())
 
 
 class TestDownloadChecker(unittest.TestCase):

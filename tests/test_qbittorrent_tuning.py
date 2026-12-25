@@ -2,7 +2,9 @@
 
 import json
 import unittest
+import io
 import urllib.parse
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from streamarr import api, config
@@ -75,6 +77,19 @@ class TuneOnStartTest(unittest.TestCase):
         client = FakeClient({"connection_speed": 30})
         self.assertEqual(api.tune_qbittorrent(client), {})
         self.assertEqual(client.posts, [])
+
+    def test_log_never_prints_preference_values(self):
+        self._with({"web_ui_password": "s3cr3t-value",
+                    "connection_speed": 100})
+        client = FakeClient({"web_ui_password": "old",
+                             "connection_speed": 30})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            api.tune_qbittorrent(client)
+        logged = out.getvalue()
+        self.assertIn("web_ui_password", logged)
+        self.assertNotIn("s3cr3t-value", logged)
+        self.assertNotIn("100", logged)
 
     def test_qbittorrent_down_does_not_raise(self):
         self._with({"connection_speed": 100})
